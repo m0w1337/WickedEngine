@@ -716,11 +716,11 @@ inline float OreNoise3D(float3 p)
 	return lerp(lerp(x00, x10, u.y), lerp(x01, x11, u.y), u.z);
 }
 
-// Jittered 2x2x2 3D angular crystal/clast pod field (single flat 8-cell loop, seamless across cell borders for radius < 0.60):
-inline float OrePockets3D(float3 p, float blocky)
+// Jittered 2x2x2 3D angular mineral-clast pod field (single flat 8-cell loop, seamless across cell borders for radius < 0.60):
+inline float OrePockets3D(float3 p, float blocky, float pres_min)
 {
 	const int3 base = int3(floor(p - 0.5));
-	const float shear_gain = saturate((blocky - 0.50) * 5.0);
+	const float inv_span = 1.0 / max(1.0 - pres_min, 1e-4);
 	float best = 0.0;
 	[loop]
 	for (uint ci = 0u; ci < 8u; ++ci)
@@ -728,20 +728,17 @@ inline float OrePockets3D(float3 p, float blocky)
 		const int3 cid = base + int3(int(ci & 1u), int((ci >> 1u) & 1u), int(ci >> 2u));
 		const uint h = OreHash3(cid);
 		const float pres = float(h & 0xFFu) * (1.0 / 255.0);
-		if (pres > 0.20)
+		if (pres > pres_min)
 		{
 			const float rx = float((h >> 8u) & 0xFFu) * (1.0 / 255.0);
 			const float ry = float((h >> 16u) & 0xFFu) * (1.0 / 255.0);
 			const float rz = float((h >> 24u) & 0xFFu) * (1.0 / 255.0);
 			const float3 ctr = float3(cid) + float3(0.22 + 0.56 * rx, 0.22 + 0.56 * ry, 0.22 + 0.56 * rz);
 			float3 d = p - ctr;
-			if (shear_gain > 0.0)
-			{
-				const float txy = (frac(rx * 13.7) - 0.5) * 0.42 * shear_gain;
-				const float tzy = (frac(rz * 17.3) - 0.5) * 0.42 * shear_gain;
-				const float txz = (frac(ry * 11.1) - 0.5) * 0.62 * shear_gain;
-				d = float3(d.x + txz * d.z - txy * d.y, d.y + txy * d.x + tzy * d.z, d.z - txz * d.x - tzy * d.y);
-			}
+			const float txy = (frac(rx * 13.7) - 0.5) * 0.42;
+			const float tzy = (frac(rz * 17.3) - 0.5) * 0.42;
+			const float txz = (frac(ry * 11.1) - 0.5) * 0.62;
+			d = float3(d.x + txz * d.z - txy * d.y, d.y + txy * d.x + tzy * d.z, d.z - txz * d.x - tzy * d.y);
 			const float3 stretch = float3(
 				0.68 + 0.64 * frac(rx * 7.3),
 				0.68 + 0.64 * frac(ry * 5.7),
@@ -751,7 +748,7 @@ inline float OrePockets3D(float3 p, float blocky)
 			const float d_l1 = (ds.x + ds.y + ds.z) * 0.61;
 			const float d_linf = max(ds.x, max(ds.y, ds.z));
 			const float dist = (1.0 - blocky) * d_l1 + blocky * d_linf;
-			const float size_mul = 0.72 + 0.56 * ((pres - 0.20) * (1.0 / 0.80));
+			const float size_mul = 0.72 + 0.56 * saturate((pres - pres_min) * inv_span);
 			const float t = saturate(1.0 - dist / (0.60 * size_mul));
 			if (t > 0.0)
 			{
@@ -762,27 +759,15 @@ inline float OrePockets3D(float3 p, float blocky)
 	return best;
 }
 
-// Continuous world-space 3D vein, coal-clast/seam, and crystal-pocket field for MaterialComponent::SetOreOverlay():
-//	uses constant per-ore strike/dip rotation + angular rock-joint warps so veins & clasts vary organically without
-//	origin-distance stretching, tile repetition, or isolated paint-splatter droplets
-inline float EvalOreVeinField(float3 P, float scale, float style_blend, float seed)
+// Continuous world-space 3D angular mineral-clast & bedded-pocket field for MaterialComponent::SetOreOverlay():
+//	unified coal-style compact cleaved inclusions across all non-gem ores, scaling cell occupancy & size with geological abundance
+inline float EvalOreVeinField(float3 P, float coverage, float scale, float style_blend, float seed)
 {
 	const bool is_coal = (style_blend < 0.07);
-	const float theta = frac(seed * 0.3713) * 6.2831853;
-	const float phi = 0.22 + frac(seed * 0.7137) * 0.52;
-	float st, ct, sp, cp;
-	sincos(theta, st, ct);
-	sincos(phi, sp, cp);
-	const float rx = P.x * ct - P.z * st;
-	const float rz = P.x * st + P.z * ct;
-	const float ry = P.y * cp - rz * sp;
-	const float rz2 = P.y * sp + rz * cp;
-
-	const float bed_y = 1.0 + (1.0 - style_blend) * 0.55;
+	const float bed_y = is_coal ? 1.38 : (1.26 - 0.26 * saturate(style_blend * (1.0 / 0.80)));
+	const float xz_s = is_coal ? 0.90 : 0.96;
 	const float3 s_off = float3(seed * 13.7, seed * 29.3, seed * 41.9);
-	const float3 q0 = is_coal
-		? (float3(P.x * 0.90, P.y * 1.38, P.z * 0.90) * scale + s_off)
-		: (float3(rx, ry * bed_y, rz2) * scale + s_off);
+	const float3 q0 = float3(P.x * xz_s, P.y * bed_y, P.z * xz_s) * scale + s_off;
 
 	const float3 w1 = float3(
 		OreNoise3D(q0 * 0.58 + float3(1.7, 9.2, 4.1)),
@@ -794,58 +779,25 @@ inline float EvalOreVeinField(float3 P, float scale, float style_blend, float se
 		OreNoise3D(q0 * 1.95 + w1 * 0.35 + float3(1.4, 6.9, 3.7)),
 		OreNoise3D(q0 * 1.95 + w1 * 0.35 + float3(9.6, 4.3, 2.1))
 	);
-	const float3 j3 = float3(
-		OreNoise3D(q0 * 5.2 + float3(2.3, 8.7, 5.1)),
-		OreNoise3D(q0 * 5.2 + float3(6.1, 1.9, 9.4)),
-		OreNoise3D(q0 * 5.2 + float3(4.8, 7.3, 3.2))
-	);
 	const float3 w2_fold = abs(w2) * 2.0 - 0.5;
-	const float3 qw = q0 + 0.34 * w1 + 0.22 * w2_fold + 0.085 * j3;
-	const float crag = (1.0 - abs(OreNoise3D(qw * 4.6 + float3(2.3, 8.7, 5.1))) * 2.0) * 0.092
-		+ OreNoise3D(qw * 10.8 - float3(6.1, 1.9, 9.4)) * 0.050;
+	const float3 qp = q0 + float3(0.26, 0.15, 0.26) * w1 + float3(0.16, 0.11, 0.16) * w2_fold;
 
-	const float vein_gain = is_coal ? 0.0 : saturate((0.92 - style_blend) * (1.0 / 0.42));
-	const float pocket_gain = is_coal ? 1.0 : saturate((style_blend - 0.05) * (1.0 / 0.40));
+	const float abund = saturate((coverage - 0.175) * (1.0 / 0.180));
+	const float pres_min = 0.52 - 0.32 * abund;
+	const float pres_sat = min(pres_min + 0.05 * (1.0 - abund), 0.60);
+	const float blocky = is_coal ? 0.68 : (0.58 + 0.12 * saturate(style_blend * (1.0 / 0.75)));
 
-	float vein_f = 0.0;
-	if (vein_gain > 0.001)
-	{
-		const float n1 = OreNoise3D(qw);
-		const float n2 = OreNoise3D(qw * 1.75 + float3(12.4, 5.7, 9.1));
-		const float pinch1 = clamp(0.80 + 0.78 * OreNoise3D(q0 * 0.72 + float3(7.1, 3.3, 11.9)), 0.22, 1.12);
-		const float pinch2 = clamp(0.70 + 0.78 * OreNoise3D(q0 * 1.05 - float3(4.8, 9.2, 2.7)), 0.18, 1.08);
-		const float ra_base = saturate(1.0 - abs(n1) * 2.28);
-		const float rb_base = saturate(1.0 - abs(n2) * 2.68);
-		const float ra = (ra_base > 0.0 ? pow(ra_base, 1.20) : 0.0) * pinch1;
-		const float rb = (rb_base > 0.0 ? pow(rb_base, 1.30) : 0.0) * pinch2 * (0.64 + 0.36 * saturate(ra * 2.0));
-		const float core = max(ra, 0.86 * rb);
-		vein_f = saturate(core + crag * smoothstep(0.22, 0.55, core));
-	}
+	const float p_main = OrePockets3D(qp, blocky, pres_min);
+	const float p_sat = OrePockets3D(qp * 1.65 + float3(14.2, 7.6, 3.9), blocky, pres_sat);
 
-	float pocket_f = 0.0;
-	if (pocket_gain > 0.001)
-	{
-		const float3 qp = is_coal
-			? (q0 + float3(0.24, 0.16, 0.24) * w1 + float3(0.16, 0.12, 0.16) * w2_fold)
-			: (float3(rx, ry, rz2) * (scale * 1.15) + s_off * 0.63 + 0.20 * w1 + 0.16 * w2);
-		const float blocky = is_coal ? 0.68 : 0.48;
-		const float p_main = OrePockets3D(qp, blocky);
-		const float p_sat = OrePockets3D(qp * 1.90 + float3(14.2, 7.6, 3.9), blocky);
-		float cluster;
-		if (is_coal)
-		{
-			const float bed_fold = q0.y * 1.05 + 0.55 * OreNoise3D(q0 * float3(0.45, 0.35, 0.45) + float3(2.2, 6.1, 8.4));
-			cluster = clamp(0.92 + 0.16 * sin(bed_fold * 2.3) + 0.18 * OreNoise3D(P * 1.35 + s_off * 0.29), 0.78, 1.12);
-		}
-		else
-		{
-			cluster = clamp(0.96 + 0.22 * OreNoise3D(P * 1.35 + s_off * 0.29), 0.70, 1.12);
-		}
-		const float p_core = max(p_main, 0.90 * p_sat) * cluster;
-		pocket_f = saturate(p_core + crag * smoothstep(0.25, 0.58, p_core));
-	}
+	const float bed_fold = q0.y * 0.95 + 0.55 * OreNoise3D(q0 * float3(0.45, 0.35, 0.45) + float3(2.2, 6.1, 8.4));
+	const float cluster = clamp(0.95 + 0.12 * sin(bed_fold * 2.2) + 0.15 * OreNoise3D(P * 1.35 + s_off * 0.29), 0.84, 1.12);
 
-	return saturate(max(vein_f * vein_gain, pocket_f * pocket_gain));
+	const float crag = (1.0 - abs(OreNoise3D(qp * float3(4.6, 5.0, 4.6) + float3(2.3, 8.7, 5.1))) * 2.0) * 0.092
+		+ OreNoise3D(qp * float3(10.8, 11.5, 10.8) - float3(6.1, 1.9, 9.4)) * 0.050;
+
+	const float p_core = max(p_main, 0.80 * p_sat) * cluster;
+	return saturate(p_core + crag * smoothstep(0.36, 0.64, p_core));
 }
 
 inline float3 OreGradVec(uint h)
@@ -2044,18 +1996,18 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 		}
 		else
 		{
-			// Single evaluation of 3D vein/seam/pocket field, smoothly pinched along seam spine to sharp tips before deposit boundaries:
+			// Single evaluation of 3D clast/pocket field, smoothly pinched to sharp tips before deposit boundaries:
 			const bool is_coal = (style_blend < 0.07);
-			const float field = (ore_taper > 0.001) ? EvalOreVeinField(P_pom, ore_scale, style_blend, ore_seed) : -1.0;
-			const float h_mod = (0.5 - rock_h) * rock_height_bias * (is_coal ? 0.11 : 0.16);
+			const float field = (ore_taper > 0.001) ? EvalOreVeinField(P_pom, coverage, ore_scale, style_blend, ore_seed) : -1.0;
+			const float h_mod = (0.5 - rock_h) * rock_height_bias * 0.11;
 			const float signed_ore = (ore_taper > 0.001)
 				? ((field + h_mod * ore_taper) - (1.0 - coverage * ore_taper))
 				: -1.0;
-			const float mask = smoothstep(0.0, is_coal ? 0.0075 : 0.0095, signed_ore);
+			const float mask = smoothstep(0.0, 0.0075, signed_ore);
 
-			const float norm_span = is_coal ? 0.105 : lerp(0.20, 0.14, style_blend);
+			const float norm_span = 0.108;
 			const float u_crown = saturate(signed_ore / norm_span);
-			const float crown = u_crown > 0.0 ? pow(u_crown, is_coal ? 0.36 : lerp(0.50, 0.62, style_blend)) : 0.0;
+			const float crown = u_crown > 0.0 ? pow(u_crown, 0.37) : 0.0;
 
 			// Screen-space derivatives of smooth macro crown + world pos (outside inner branches for uniform quad ops):
 			const float crown_dx = ddx_fine(crown);
@@ -2069,23 +2021,23 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 			if (crown > 0.001)
 			{
 				const float3 f_off = float3(ore_seed * 5.3, ore_seed * 11.7, ore_seed * 17.1);
-				const float freq1 = ore_scale * (is_coal ? 7.4 : 5.4);
-				const float freq2 = ore_scale * (is_coal ? 17.2 : 12.0);
+				const float freq1 = ore_scale * (is_coal ? 7.4 : 6.4);
+				const float freq2 = ore_scale * (is_coal ? 17.2 : 14.5);
 				const float4 n1g = OreNoise3DGrad(P_pom * freq1 + f_off);
 				const float4 n2g = OreNoise3DGrad(P_pom * freq2 - f_off * 0.73);
 				const float a1 = abs(n1g.x);
 				const float a2 = abs(n2g.x);
-				const float k1 = is_coal ? 1.95 : 1.65;
-				const float k2 = is_coal ? 2.15 : 1.75;
+				const float k1 = is_coal ? 1.95 : 1.80;
+				const float k2 = is_coal ? 2.15 : 1.95;
 				const float r1_val = 1.0 - saturate(a1 * k1);
 				const float r2_val = 1.0 - saturate(a2 * k2);
-				const float s1 = n1g.x * rsqrt(n1g.x * n1g.x + (is_coal ? 0.0012 : 0.0025));
-				const float s2 = n2g.x * rsqrt(n2g.x * n2g.x + (is_coal ? 0.0012 : 0.0025));
+				const float s1 = n1g.x * rsqrt(n1g.x * n1g.x + 0.0014);
+				const float s2 = n2g.x * rsqrt(n2g.x * n2g.x + 0.0014);
 				const float3 dr1 = (a1 * k1 < 1.0) ? (-k1 * s1 * freq1 * n1g.yzw) : 0;
 				const float3 dr2 = (a2 * k2 < 1.0) ? (-k2 * s2 * freq2 * n2g.yzw) : 0;
 
-				float f_comb = 0.64 * r1_val + 0.36 * r2_val;
-				float3 df_comb = 0.64 * dr1 + 0.36 * dr2;
+				float f_comb = 0.62 * r1_val + 0.38 * r2_val;
+				float3 df_comb = 0.62 * dr1 + 0.38 * dr2;
 				if (is_coal)
 				{
 					// Rough stepped sedimentary fracture ledges gently undulating along coal bedding:
@@ -2096,7 +2048,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 					f_comb = 0.52 * r1_val + 0.28 * r2_val + 0.20 * lam;
 					df_comb = 0.52 * dr1 + 0.28 * dr2 + 0.20 * dlam;
 				}
-				const float facet_amp = is_coal ? 0.74 : lerp(0.36, 0.48, style_blend);
+				const float facet_amp = is_coal ? 0.74 : 0.56;
 				facets = (1.0 - facet_amp) + facet_amp * f_comb;
 				grad_facets = facet_amp * df_comb;
 			}
@@ -2152,10 +2104,10 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 					grad_crown = (crown_dx * r1 + crown_dy * r2) / det;
 				}
 				const float3 grad_h = grad_crown * facets + crown * grad_facets;
-				const float relief_gain = (is_coal ? 0.056 : 0.038) * rim_strength * lerp(0.95, 1.25, style_blend);
+				const float relief_gain = (is_coal ? 0.056 : 0.048) * rim_strength;
 				float2 slope = float2(-dot(grad_h, T_unit), -dot(grad_h, B_unit)) * relief_gain;
 				const float slope_len = length(slope);
-				const float max_slope = is_coal ? 2.10 : 1.65;
+				const float max_slope = is_coal ? 2.10 : 1.85;
 				if (slope_len > max_slope)
 				{
 					slope *= max_slope / slope_len;
@@ -2165,24 +2117,24 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 			}
 
 			const float edge_t = smoothstep(-0.024, 0.0, signed_ore);
-			const float outer_ao = 1.0 - (is_coal ? 0.72 : 0.58) * rim_strength * (edge_t > 0.0 ? pow(edge_t, 1.55) : 0.0) * (1.0 - mask);
-			const float inner_ao = is_coal ? lerp(0.48, 1.05, saturate(facets * 1.12)) : lerp(0.76, 1.04, saturate(h_ore * 1.15));
+			const float outer_ao = 1.0 - (is_coal ? 0.72 : 0.64) * rim_strength * (edge_t > 0.0 ? pow(edge_t, 1.55) : 0.0) * (1.0 - mask);
+			const float inner_ao = is_coal ? lerp(0.48, 1.05, saturate(facets * 1.12)) : lerp(0.66, 1.05, saturate(facets * 1.10));
 			const float depth_ao = lerp(outer_ao, inner_ao, mask);
 
 			if ((GetFrame().options & OPTION_BIT_DISABLE_ALBEDO_MAPS) == 0)
 			{
-				if (is_coal && edge_t > 0.001 && mask < 0.999)
+				if (edge_t > 0.001 && mask < 0.999)
 				{
-					// Subtle carbonaceous shale staining in the recessed rock bedding slot right at the coal seam contact:
-					const half stain = (half)(0.34 * edge_t * edge_t * (1.0 - mask));
+					// Recessed fracture-seam shadow/staining right at the mineral-host contact so inclusions sit inside the rock:
+					const half stain = (half)((is_coal ? 0.34 : 0.20) * edge_t * edge_t * (1.0 - mask));
 					surface.baseColor.rgb *= (1.0h - stain);
 				}
 				surface.baseColor.rgb = lerp(surface.baseColor.rgb, ore_col, (half)mask);
 			}
 			if (nrm_str > 0)
 			{
-				const half rock_carry = is_coal ? 0.04h : (half)lerp(0.16, 0.08, style_blend);
-				const half ore_nrm_scale = is_coal ? min((half)(nrm_str * 1.45), 2.35h) : min((half)(nrm_str * 1.05), 1.95h);
+				const half rock_carry = is_coal ? 0.04h : 0.06h;
+				const half ore_nrm_scale = is_coal ? min((half)(nrm_str * 1.45), 2.35h) : min((half)(nrm_str * 1.25), 2.15h);
 				const half2 rock_nrm = surface.bumpColor.rg;
 				const half2 mineral_nrm = rock_nrm * rock_carry + ore_nrm_rg * ore_nrm_scale;
 				surface.bumpColor.rg = lerp(rock_nrm, mineral_nrm, (half)mask) + ore_macro_bump;
