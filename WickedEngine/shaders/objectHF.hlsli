@@ -716,6 +716,24 @@ inline float OreNoise3D(float3 p)
 	return lerp(lerp(x00, x10, u.y), lerp(x01, x11, u.y), u.z);
 }
 
+// Subtle world-space macro variation for tiled block materials.
+// Uses the existing continuous 3D gradient noise, so it remains seamless
+// across block faces and chunk borders. RGB only; alpha and PBR channels stay untouched.
+inline half3 ApplyBlockWorldColorNoise(half3 color, float3 world_position)
+{
+	// Approximately 12.5 m and 40 m wavelengths. The second octave prevents
+	// the first one from becoming a new obvious repeating pattern.
+	const float n_near = OreNoise3D(world_position * 0.080 + float3(11.7, 3.1, 7.9));
+	const float n_far  = OreNoise3D(world_position * 0.025 + float3(37.2, 9.4, 21.6));
+	const float n = clamp(n_near * 0.68 + n_far * 0.32, -1.0, 1.0);
+
+	// Mostly luminance variation, plus a very small warm/cool shift.
+	const float luminance = 1.0 + n * 0.085;
+	const float warm = n * 0.018;
+	const half3 tint = (half3)(float3(luminance + warm, luminance, luminance - warm));
+	return color * tint;
+}
+
 // Jittered 2x2x2 3D angular mineral-clast pod field (single flat 8-cell loop, seamless across cell borders for radius < 0.60):
 inline float OrePockets3D(float3 p, float blocky, float pres_min)
 {
@@ -1595,6 +1613,17 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 #ifdef OBJECTSHADER_USE_COLOR
 	surface.baseColor *= input.color;
 #endif // OBJECTSHADER_USE_COLOR
+
+// Block materials already opt into parallax edge fading in vsChunkRenderer.
+// Reuse that as an opt-in marker so characters, vegetation, liquids and UI
+// materials do not receive world-space color noise.
+#if !defined(PREPASS) && !defined(DEPTHONLY) && !defined(WATER) && !defined(TRANSPARENT) && !defined(UNLIT)
+	[branch]
+	if (material.IsParallaxEdgeFade() && !material.IsFlow() && !material.IsVertexFlow())
+	{
+		surface.baseColor.rgb = ApplyBlockWorldColorNoise(surface.baseColor.rgb, surface.P);
+	}
+#endif
 
 
 #ifndef WATER
