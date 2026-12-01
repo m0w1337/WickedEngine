@@ -249,6 +249,38 @@ struct VertexInput
 };
 
 
+// The depth of the snow in meters (WeatherComponent::snow_depth) at a height, from the climate of a vertex. Without noise: the
+//	depth prepass and the color pass must get exactly the same. GetLocalSnowDepth() of the game does the same.
+inline float SnowDepth(float height, float climate)
+{
+	const float above = height - (GetWeather().snow_line + climate * GetWeather().snow_line_range);
+	return min(0.5, max(GetWeather().snow_depth * smoothstep(-6.0, 6.0, above), 0.5 * smoothstep(20.0, 70.0, above)));
+}
+// Lifts a vertex of the snow mesh (kind 3 in the atlas uv, the x is its part of the depth). It goes down into the ground at
+//	a distance, where the coarse chunks have no snow mesh. Without depth it lies below the ground.
+inline float SnowLift(float3 world_position, float2 atlas)
+{
+	const uint code = (uint)round(saturate(atlas.y) * 65535.0);
+	if (GetWeather().snow_line_range <= 0 || (code >> 13u) != 3u)
+		return 0;
+	const float fade = saturate((53.0 - distance(world_position, GetCamera().position)) / 14.0);
+	const float depth = SnowDepth(world_position.y, (code & 8191u) / 8191.0) * fade;
+	// Without depth it lies below the chamfer of the block edges, with some snow only a little below their tops:
+	return depth * atlas.x - lerp(0.15, 0.012, saturate(depth / 0.04));
+}
+
+// Ice on water (the liquids have the code of the climate like the snow, the x is the sky above them, 0 on their sides and on
+//	lava): its amount from 0 to 1 at a height, ICE_BEGIN and ICE_FULL of the game. Linear, so that the edges of quads of
+//	different sizes stay together.
+inline float IceAmount(float height, float2 atlas)
+{
+	if (GetWeather().snow_line_range <= 0 || atlas.x < 0.01)
+		return 0;
+	const uint code = (uint)round(saturate(atlas.y) * 65535.0);
+	const float above = height - (GetWeather().snow_line + (code & 8191u) / 8191.0 * GetWeather().snow_line_range);
+	return saturate((above - 2.0) / 3.0);
+}
+
 struct VertexSurface
 {
 	float4 position;
@@ -322,6 +354,17 @@ struct VertexSurface
 		atlas = input.GetAtlasUV();
 
 		position = mul(inst.transform.GetMatrix(), position);
+
+		[branch]
+		if (material.IsRainWetness())
+		{
+			position.y += SnowLift(position.xyz, atlas);
+		}
+		else if (material.IsVertexFlow())
+		{
+			// The ice reaches up to the top of the block of water, an eighth of it:
+			position.y += IceAmount(position.y, atlas) * 0.0625;
+		}
 
 		wet = input.GetWetmap();
 
@@ -688,6 +731,28 @@ inline uint OreHash3(int3 c)
 	return OreWangHash(uc.x * 0x8da6b343u ^ uc.y * 0xd8163841u ^ uc.z * 0xcb1ab31fu);
 }
 
+// The cracks in ice: how far a point is from the border between cells of random points, in cells (0 on a crack)
+inline float IceCracks(float2 p)
+{
+	const int2 cell = (int2)floor(p);
+	const float2 at = p - cell;
+	float nearest = 8, second = 8;
+	[unroll]
+	for (int y = -1; y <= 1; ++y)
+	{
+		[unroll]
+		for (int x = -1; x <= 1; ++x)
+		{
+			const uint h = OreHash3(int3(cell.x + x, 91, cell.y + y));
+			const float2 to = float2(x, y) + float2(h & 0xFFFFu, h >> 16u) / 65535.0 - at;
+			const float d = dot(to, to);
+			second = d < nearest ? nearest : min(second, d);
+			nearest = min(nearest, d);
+		}
+	}
+	return sqrt(second) - sqrt(nearest);
+}
+
 inline float OreGradDot(uint h, float3 d)
 {
 	const uint g = h & 15u;
@@ -716,7 +781,7 @@ inline float OreNoise3D(float3 p)
 	return lerp(lerp(x00, x10, u.y), lerp(x01, x11, u.y), u.z);
 }
 
-// Subtle world-space macro variation for tiled block materials.
+// World-space macro variation for tiled block materials.
 // Uses the existing continuous 3D gradient noise, so it remains seamless
 // across block faces and chunk borders. RGB only; alpha and PBR channels stay untouched.
 inline half3 ApplyBlockWorldColorNoise(half3 color, float3 world_position)
@@ -726,12 +791,36 @@ inline half3 ApplyBlockWorldColorNoise(half3 color, float3 world_position)
 	const float n_near = OreNoise3D(world_position * 0.080 + float3(11.7, 3.1, 7.9));
 	const float n_far  = OreNoise3D(world_position * 0.025 + float3(37.2, 9.4, 21.6));
 	const float n = clamp(n_near * 0.68 + n_far * 0.32, -1.0, 1.0);
+	// About 2.7 m, close to the size of a texture tile but no multiple of it, so it blurs the grid of the tiles.
+	const float n_small = OreNoise3D(world_position * 0.370 + float3(5.3, 23.9, 14.2));
 
-	// Mostly luminance variation, plus a very small warm/cool shift.
-	const float luminance = 1.0 + n * 0.085;
-	const float warm = n * 0.018;
+	// Mostly luminance variation, plus a small warm/cool shift.
+	const float luminance = 1.0 + n * 0.70 + n_small * 0.28;
+	const float warm = n * 0.12;
 	const half3 tint = (half3)(float3(luminance + warm, luminance, luminance - warm));
 	return color * tint;
+}
+
+// Takes the coarse light and dark areas out of a tiled color texture, they are what shows the grid of the tiles from afar.
+//	The texture blurred to 8x8 texels per tile is divided out and replaced by the mean color, the details stay.
+inline half3 FlattenTiledColor(ShaderTextureSlot slot, SamplerState sam, float4 uvsets, half3 color)
+{
+	[branch]
+	if (slot.sparse_residencymap_descriptor >= 0)
+		return color;
+	float2 dim;
+	slot.GetTexture().GetDimensions(dim.x, dim.y);
+	const float2 uv = (slot.GetUVSet() == 0 ? uvsets.xy : uvsets.zw) * dim;
+	const float2 dx = ddx_coarse(uv);
+	const float2 dy = ddy_coarse(uv);
+	const float major = max(dot(dx, dx), dot(dy, dy));
+	const float minor = max(min(dot(dx, dx), dot(dy, dy)), major / (16.0 * 16.0)); // anisotropic filtering
+	const float lod = 0.5 * log2(max(minor, 1.0));
+	const float lod_coarse = max(lod, log2(max(dim.x, dim.y) / 8.0)); // not sharper than the color, or far away the details go
+	const float3 coarse = slot.SampleLevel(sam, uvsets, lod_coarse).rgb;
+	const float3 mean = slot.SampleLevel(sam, uvsets, 16.0).rgb; // the last mip
+	const float3 ratio = clamp(mean / max(coarse, 0.002), 0.5, 2.0);
+	return color * (half3)lerp(1.0, ratio, 0.9);
 }
 
 // Jittered 2x2x2 3D angular mineral-clast pod field (single flat 8-cell loop, seamless across cell borders for radius < 0.60):
@@ -1595,6 +1684,13 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 		{
 			base_map = max(base_map, material.textures[BASECOLORMAP].Sample(sampler_objectshader, GetFlowUVSets(material, uvsets)));
 		}
+#if !defined(PREPASS) && !defined(DEPTHONLY) && !defined(WATER) && !defined(TRANSPARENT) && !defined(UNLIT)
+		[branch]
+		if (material.IsWorldColorNoise())
+		{
+			base_map.rgb = FlattenTiledColor(material.textures[BASECOLORMAP], sampler_objectshader, uvsets, base_map.rgb);
+		}
+#endif // !PREPASS && !DEPTHONLY && !WATER && !TRANSPARENT && !UNLIT
 		surface.baseColor *= base_map;
 	}
 #endif // INTERIORMAPPING
@@ -1614,12 +1710,11 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	surface.baseColor *= input.color;
 #endif // OBJECTSHADER_USE_COLOR
 
-// Block materials already opt into parallax edge fading in vsChunkRenderer.
-// Reuse that as an opt-in marker so characters, vegetation, liquids and UI
-// materials do not receive world-space color noise.
+// Opt-in per material (MaterialComponent::SetWorldColorNoise()), so characters, vegetation,
+// liquids and UI materials do not receive world-space color noise.
 #if !defined(PREPASS) && !defined(DEPTHONLY) && !defined(WATER) && !defined(TRANSPARENT) && !defined(UNLIT)
 	[branch]
-	if (material.IsParallaxEdgeFade() && !material.IsFlow() && !material.IsVertexFlow())
+	if (material.IsWorldColorNoise())
 	{
 		surface.baseColor.rgb = ApplyBlockWorldColorNoise(surface.baseColor.rgb, surface.P);
 	}
@@ -2252,26 +2347,36 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	[branch]
 	if (material.IsRainWetness())
 	{
-		under_water = round(saturate(input.atl.y) * 65535.0) >= 32768;
-		caustics_weight = under_water ? (half)saturate(input.atl.x) : 0;
+		under_water = input.atl.x > 0.5 && saturate(input.atl.y) * 65535.0 < 24575.5; // not on snow
+		caustics_weight = under_water ? (half)saturate(input.atl.x * 2.0 - 1.0) : 0;
 		// The light comes from above: walls get none (stretched over them the pattern became fine stripes)
 		caustics_weight *= (half)saturate(input.nor.y * 2 - 0.5);
 	}
 
+	// The atlas uv y of MaterialComponent::SetRainWetness() is a 16 bit code: 8192 * the kind of surface (0: blocks,
+	//	1: leaves, 2: thin plants, 3: snow, 7: a block of snow) and the climate for the snow (0 to 8191, interpolated):
+	const uint rain_code = (uint)round(saturate(input.atl.y) * 65535.0);
+	const uint rain_kind = (rain_code >> 13u) & 3u;
+	const bool snow_block = (rain_code >> 13u) == 7u;
+	const half snow_climate = (half)(rain_code & 8191u) / 8191.0;
+	const float rain_reach = rain_kind == 3 ? saturate(input.atl.x) : saturate(input.atl.x * 2.0); // up to .5 rain, above it caustics
+
 	// Rain on the surface (MaterialComponent::SetRainWetness()): the atlas uv tells how much rain reaches the vertex (x)
-	//	and how the surface reacts to it (y, a 16 bit code: film * 100 + darkening, both in percent). It gets darker, and
-	//	the water film makes it smooth and fills the small bumps:
+	//	and the kind of surface how it reacts to it (darkening and film). It gets darker, and the water film makes it smooth
+	//	and fills the small bumps:
 	[branch]
 	if (material.IsRainWetness() && GetWeather().rain_wetness > 0 && !under_water)
 	{
-		const half rain_wet = (half)saturate(input.atl.x) * (half)GetWeather().rain_wetness;
-		const uint code = (uint)round(saturate(input.atl.y) * 65535.0);
-		const half darkening = (half)(code % 100) * 0.01;
-		const half film_strength = (half)min(code / 100, 100) * 0.01;
+		const half rain_wet = (half)rain_reach * (half)GetWeather().rain_wetness;
+		// Earth and stone soak the water up, get dark and wet; leaves a little darker with a shine; the thin grass cards
+		//	only a little of both, a strong film makes them blue from the sky:
+		const half darkening = rain_kind == 0 ? 0.40 : rain_kind == 1 ? 0.20 : rain_kind == 2 ? 0.15 : 0.05;
+		const half film_strength = rain_kind == 0 ? 0.50 : rain_kind == 1 ? 0.45 : 0.15;
 		// Surfaces that soak up water (darkening over 30 %, earth and stone) are damp with a thin film, and in patches fixed
 		//	in the world on level tops the water stands in puddles with the full film. Leaves and grass have an even film.
 		//	A medium film everywhere made the ground pale from the sky:
 		half film = film_strength;
+		half wall_darkening = 1;
 		[branch]
 		if (darkening > 0.3)
 		{
@@ -2281,15 +2386,116 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 			//	widely and showed as light outlines around the puddles:
 			const half puddle = smoothstep(0.6, 0.62, patches) * level;
 			film = film_strength * lerp(0.4, 2.0, puddle);
+			// On walls the water runs down in streaks, they are fixed in the world:
+			const half wall = (half)saturate(1.5 - abs(input.nor.y) * 2);
+			const half streak = wall > 0 ? (half)smoothstep(-0.15, 0.35, noise_gradient_3D(surface.P * float3(2.3, 0.28, 2.3))) : 0;
+			film = lerp(film, film_strength * lerp(0.5, 1.7, streak), wall);
+			wall_darkening = lerp(1.0, lerp(0.95, 1.3, streak), wall);
 		}
 		film = saturate(film) * rain_wet;
-		surface.albedo *= 1.0 - darkening * rain_wet;
+		surface.albedo *= saturate(1.0 - darkening * wall_darkening * rain_wet);
 		surface.roughness = lerp(surface.roughness, 0.08, film);
 		// The vertex normal turned to the side that is seen (double sided leaves and grass flip the shading normal):
 		float3 flat_normal = input.nor;
 		flat_normal = dot(flat_normal, surface.N) < 0 ? -flat_normal : flat_normal;
 		surface.N = normalize(lerp(surface.N, flat_normal, film * 0.3));
 	}
+
+	half3 snow_glitter = 0;
+
+	// Snow (WeatherComponent::snow_cover) on what faces up and sees the sky, above the snow line:
+#if !defined(WATER) && !defined(UNLIT)
+	[branch]
+	if (material.IsRainWetness() && GetWeather().snow_line_range > 0 && !under_water && (rain_reach > 0.01 || rain_kind == 3))
+	{
+		const float3 snow_P = surface.P;
+		const float2 snow_dx = ddx_coarse(snow_P.xz);
+		const float2 snow_dy = ddy_coarse(snow_P.xz);
+		const float2 snow_dy_P = float2(ddx_coarse(snow_P.y), ddy_coarse(snow_P.y));
+		const float snow_large = noise_gradient_3D(snow_P * 0.11); // a ragged line and drifts
+		const float above = snow_P.y - (GetWeather().snow_line + snow_climate * GetWeather().snow_line_range) + snow_large * 6.0;
+		// The fallen snow, and the snow that stays all the time high above the line:
+		const float snow_amount = max(GetWeather().snow_cover * smoothstep(-6.0, 6.0, above), smoothstep(20.0, 70.0, above));
+		[branch]
+		if (snow_amount > 0.01 || rain_kind == 3)
+		{
+			// Double sided leaves and grass flip the shading normal, the snow lies on the upper side of the mesh:
+			float facing = saturate(input.nor.y * 1.4 - 0.3);
+			// Walls hold a thinner cover with gaps, the wind blows it there:
+			const float snow_wall = rain_kind == 0 ? saturate(1.5 - abs(input.nor.y) * 2) : 0;
+			facing = max(facing, 0.45 * snow_wall);
+			if (rain_kind == 1)
+				facing = max(facing, 0.35); // the twigs of the crowns hold it on the sides too
+			else if (rain_kind == 2)
+				facing = 0.6;
+			// Fires and torches keep it away (from the level SNOW_WARM_LIGHT of the game):
+			const float snow_warm = material.IsBlockLight() ? smoothstep(7.5, 9.5, input.ao_wet.z * 15.0 + snow_large) : 0.0;
+			const float exposure = saturate(rain_reach * 1.15) * facing * (1 - snow_warm);
+			// It starts in spots and closes, the spots are fixed in the world:
+			const float snow_fine = noise_gradient_3D(snow_P * 1.7) * 0.5 + noise_gradient_3D(snow_P * 6.3) * 0.25;
+			const float threshold = saturate(0.55 + snow_fine * 0.45 + snow_large * 0.2);
+			const float snow_filled = snow_amount * exposure;
+			// The first flakes lie as a dust of single grains, then the spots grow together:
+			const float snow_grain = noise_gradient_3D(snow_P * 31.0) * 0.5 + 0.5;
+			const float snow_dust = smoothstep(0.75, 0.45, snow_grain + 0.35 - snow_filled * 1.6) * saturate(snow_filled * 5.0) * (rain_kind == 0 ? lerp(0.55, 0.15, snow_wall) : 0.15);
+			const float snow = rain_kind == 3 ? 1.0 : // the snow mesh itself
+				max(snow_dust, smoothstep(threshold - 0.15, threshold + 0.15, snow_filled * 1.3) * saturate(snow_filled * 4.0));
+			float3 snow_color = float3(0.88, 0.91, 0.96);
+			float3 snow_normal = input.nor;
+			if (rain_kind == 3 && !snow_block)
+			{
+				// The mesh is lifted by the shader, its slope is seen from the positions. Softened towards the top:
+				float3 slope = normalize(cross(ddx_coarse(snow_P), ddy_coarse(snow_P)));
+				slope = dot(slope, surface.V) < 0 ? -slope : slope;
+				snow_normal = normalize(lerp(float3(0, 1, 0), slope, 0.5));
+			}
+			const float3 snow_face = snow_normal;
+			// The texture lies on the side of the world that the surface faces:
+			const float3 snow_axis = abs(input.nor);
+			float2 snow_uv = snow_P.xz * 0.5;
+			float2 snow_uv_dx = snow_dx * 0.5;
+			float2 snow_uv_dy = snow_dy * 0.5;
+			if (snow_axis.y < max(snow_axis.x, snow_axis.z))
+			{
+				const bool along_z = snow_axis.x > snow_axis.z;
+				snow_uv = float2(along_z ? snow_P.z : snow_P.x, snow_P.y) * 0.5;
+				snow_uv_dx = float2(along_z ? snow_dx.y : snow_dx.x, snow_dy_P.x) * 0.5;
+				snow_uv_dy = float2(along_z ? snow_dy.y : snow_dy.x, snow_dy_P.y) * 0.5;
+			}
+			[branch]
+			if (GetWeather().texture_snow_color >= 0)
+			{
+				snow_color = bindless_textures[descriptor_index(GetWeather().texture_snow_color)].SampleGrad(sampler_aniso_wrap, snow_uv, snow_uv_dx, snow_uv_dy).rgb;
+			}
+			[branch]
+			if (GetWeather().texture_snow_normal >= 0 && (rain_kind == 0 || rain_kind == 3) && snow_wall < 0.5)
+			{
+				const float2 snow_bump = bindless_textures[descriptor_index(GetWeather().texture_snow_normal)].SampleGrad(sampler_aniso_wrap, snow_uv, snow_uv_dx, snow_uv_dy).rg * 2 - 1;
+				const float3 snow_relief = snow_axis.y >= max(snow_axis.x, snow_axis.z) ? float3(snow_bump.x, 0, -snow_bump.y) :
+					snow_axis.x > snow_axis.z ? float3(0, -snow_bump.y, snow_bump.x) : float3(snow_bump.x, -snow_bump.y, 0);
+				snow_normal = normalize(snow_face + snow_relief * 0.7);
+			}
+			snow_color *= 0.55; // fresh snow reflects more, but with the sun of the game the image was blown out
+			snow_normal = dot(snow_normal, surface.N) < -0.2 ? -snow_normal : snow_normal;
+			surface.albedo = lerp(surface.albedo, (half3)snow_color, (half)snow);
+			surface.f0 = lerp(surface.f0, 0.02, (half)snow);
+			surface.roughness = lerp(surface.roughness, 0.8, (half)snow);
+			if (rain_kind != 2)
+				surface.N = normalize(lerp(surface.N, snow_normal, snow * (1 - 0.5 * snow_wall))); // thin on walls, the relief below shows
+			// The glitter of the diamonds on the snow, with bigger and sparser points. It gets the light below, with the
+			//	shadows. Farther away the points are smaller than a pixel and would flicker:
+			const float glitter_fade = saturate((16.0 - dist) / 10.0);
+			[branch]
+			if (glitter_fade > 0 && snow > 0.3)
+			{
+				const float3 glitter_P = snow_P * 0.42;
+				const uint glitter_hash = OreHash3(int3(floor(glitter_P * 290.0 + 43.7 * 4.3)));
+				if ((glitter_hash & 3u) == 0)
+					snow_glitter = EvalOreGemGlitter(glitter_P, surface.V, 43.7) * (half)(glitter_fade * snow * 1.8);
+			}
+		}
+	}
+#endif // !WATER && !UNLIT
 #endif // OBJECTSHADER_USE_COMMON
 
 
@@ -2416,6 +2622,19 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	const float water_wave_fade = saturate(1.0 - (water_cam_dist - 18.0) / 90.0);
 	const float water_normal_strength = material.GetNormalMapStrength() * lerp(0.22, 1.0, water_wave_fade);
 	float2 water_wave_xy = surface.P.xz * 0.25;
+	// Ice: the thin edge grows in patches, flowing water and the sides of the water stay free
+	half ice = 0;
+	[branch]
+	if (GetWeather().snow_line_range > 0 && input.atl.x > 0.5 && !(material.IsVertexFlow() && IsFlowing(edge_encoded)))
+	{
+		const float ice_amount = IceAmount(surface.P.y - 0.03, input.atl);
+		const float ice_edge = noise_gradient_3D(float3(surface.P.x, 0, surface.P.z) * 0.23) * 0.35 + noise_gradient_3D(float3(surface.P.x, 7, surface.P.z) * 1.1) * 0.2;
+		ice = (half)(smoothstep(0.0, 0.12, ice_amount * 1.5 - 0.35 + ice_edge) * step(0.02, ice_amount) * smoothstep(0.6, 0.7, input.atl.x));
+		ice = ice_amount > 0.98 ? (half)smoothstep(0.6, 0.7, input.atl.x) : ice;
+	}
+	// The edge of the ice around a hole
+	const bool ice_edge_face = abs(input.nor.y) < 0.5 && input.atl.x > 0.003 && GetWeather().snow_line_range > 0;
+	ice = ice_edge_face ? 1 : ice;
 	[branch]
 	if (material.textures[NORMALMAP].IsValid())
 	{
@@ -2449,9 +2668,64 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	{
 		bumpColor2 = bindless_textures_half4[descriptor_index(camera.texture_waterriples_index)].SampleLevel(sampler_linear_clamp, ScreenCoord, 0).rg;
 	}
-	surface.bumpColor = half3(bumpColor0 + bumpColor1 + bumpColor2, 1) * material.GetRefraction();
+	surface.bumpColor = half3((bumpColor0 + bumpColor1 + bumpColor2) * (1 - ice), 1) * material.GetRefraction();
 	surface.N = normalize(lerp(surface.N, mul(normalize(surface.bumpColor), TBN), water_normal_strength));
 	surface.bumpColor.rg *= water_normal_strength;
+	half ice_opacity = 0;
+	const float2 ice_dx = ddx_coarse(surface.P.xz);
+	const float2 ice_dy = ddy_coarse(surface.P.xz);
+	[branch]
+	if (ice > 0)
+	{
+		// Dark clear ice with pale patches, cracks that run down into it, and frost on it:
+		const float2 ice_xz = surface.P.xz;
+		const float ice_fade = saturate(1.0 - water_cam_dist / 60.0);
+		const float3 ice_V = surface.V;
+		const float2 ice_below = ice_xz - ice_V.xz / max(abs(ice_V.y), 0.25) * 0.07;
+		const float ice_large = noise_gradient_3D(float3(ice_xz.x, 3, ice_xz.y) * 0.16);
+		const float ice_medium = noise_gradient_3D(float3(ice_xz.x, 11, ice_xz.y) * 0.9);
+		const float ice_warp = ice_medium * 0.25;
+		// Long thin cracks that break off in places, and wide faint ones deeper in the ice:
+		const float crack_width = 0.004 + 0.02 * saturate(water_cam_dist / 40.0);
+		const float crack_a = IceCracks(ice_xz * 0.27 + ice_warp * 0.12);
+		const float crack_b = IceCracks(ice_below * 0.17 + 31.7 - ice_warp * 0.15);
+		const half crack = (half)(ice_fade * ((1 - smoothstep(crack_width * 0.4, crack_width, crack_a)) * 0.55 * saturate(0.55 + ice_medium * 1.6) +
+			(1 - smoothstep(0.0, 0.03, crack_b)) * 0.22 * saturate(0.6 - ice_medium * 1.5)));
+		const half pale = (half)smoothstep(-0.25, 0.55, ice_large + ice_medium * 0.5);
+		// The fine details from the scan, two layers of different size and direction, so that the tiles don't show:
+		half3 ice_detail = half3(0.45, 0.25, 0.6);
+		[branch]
+		if (GetWeather().texture_ice >= 0)
+		{
+			const float2 ice_uv1 = float2(ice_xz.x * 0.80 - ice_xz.y * 0.60, ice_xz.x * 0.60 + ice_xz.y * 0.80) * 0.19;
+			const float2 ice_dx1 = float2(ice_dx.x * 0.80 - ice_dx.y * 0.60, ice_dx.x * 0.60 + ice_dx.y * 0.80) * 0.19;
+			const float2 ice_dy1 = float2(ice_dy.x * 0.80 - ice_dy.y * 0.60, ice_dy.x * 0.60 + ice_dy.y * 0.80) * 0.19;
+			Texture2D texture_ice = bindless_textures[descriptor_index(GetWeather().texture_ice)];
+			const half3 detail0 = (half3)texture_ice.SampleGrad(sampler_aniso_wrap, ice_xz * 0.5, ice_dx * 0.5, ice_dy * 0.5).rgb;
+			const half3 detail1 = (half3)texture_ice.SampleGrad(sampler_aniso_wrap, ice_uv1, ice_dx1, ice_dy1).rgb;
+			ice_detail = lerp(detail0, detail1, (half)saturate(0.5 + ice_medium * 1.4));
+		}
+		const half crumbs = smoothstep(0.52, 0.85, ice_detail.r);
+		const half bubbles = saturate((ice_detail.b - 0.5) * 2.2);
+		const half frost = (half)smoothstep(0.45, 0.95, ice_large * 0.6 + ice_medium * 0.45 + ice_detail.r * 0.8 + 0.1);
+		half3 ice_color = lerp(half3(0.030, 0.062, 0.074), half3(0.150, 0.205, 0.225), pale * 0.8);
+		ice_color *= 0.75 + 0.6 * ice_detail.r;
+		ice_color = lerp(ice_color, half3(0.30, 0.37, 0.39), bubbles * 0.18);
+		ice_color = lerp(ice_color, half3(0.46, 0.51, 0.54), saturate(crack + frost * 0.35 + crumbs * 0.85));
+		// Snow blown over it while snow lies, in drifts that leave the ice between them free:
+		const half drift = (half)(smoothstep(0.1, 0.5, ice_large + ice_medium * 0.35 - 0.1 + (ice_detail.r - 0.45) * 0.5) * saturate(GetWeather().snow_cover * 1.5));
+		ice_color = lerp(ice_color, half3(0.50, 0.52, 0.55), drift * 0.9);
+		ice_opacity = ice * lerp(lerp(0.80, 0.93, pale), 1.0, saturate(crack + drift + frost * 0.5 + crumbs));
+		surface.albedo = lerp(surface.albedo, ice_color, ice);
+		if (ice_edge_face)
+		{
+			surface.albedo = lerp(half3(0.16, 0.30, 0.35), half3(0.52, 0.60, 0.63), (half)saturate(input.atl.x)) * (0.8 + 0.4 * ice_detail.r);
+			ice_opacity = 0.92;
+		}
+		surface.roughness = lerp(surface.roughness, lerp(saturate(0.06 + ice_detail.g * 0.45), 0.75, saturate(frost * 0.35 + drift + crumbs * 0.5)), ice);
+		surface.f0 = lerp(surface.f0, lerp(0.045, 0.02, drift), ice);
+		surface.N = ice_edge_face ? surface.N : normalize(surface.N + float3(ice_medium, 0, ice_large) * 0.02 * ice * (is_frontface ? 1 : -1));
+	}
 	// Recompute Fresnel and reflection vectors from the perturbed wave normal:
 	surface.update();
 
@@ -2481,7 +2755,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 				reflectiveColor.rgb = lerp(color.rgb, reflectiveColor.rgb, saturate(exp(-water_depth * color.a)));
 			}
 		}
-		lighting.indirect.specular += reflectiveColor * surface.F;
+		lighting.indirect.specular += reflectiveColor * surface.F * (1 - ice * saturate(surface.roughness * 1.3));
 	}
 	else
 	{
@@ -2489,7 +2763,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 		// start from the global sky cubemap and layer fast per-eye SSR of trees, banks, and cliffs:
 		half3 water_refl = EnvironmentReflection_Global(surface);
 		[branch]
-		if (is_frontface && camera.texture_refraction_index >= 0)
+		if (is_frontface && camera.texture_refraction_index >= 0 && surface.roughness < 0.4)
 		{
 			const float surface_lin_depth = compute_lineardepth(input.pos.z);
 			float3 refl_dir = normalize(lerp(reflect(-surface.V, surface.facenormal), (float3)surface.R, 0.32));
@@ -2564,7 +2838,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 				const float edge_dist = min(min(hit_uv.x, 1.0 - hit_uv.x), min(hit_uv.y, 1.0 - hit_uv.y));
 				const half border_fade = (half)smoothstep(0.0, 0.10, edge_dist);
 				const half dist_fade = (half)smoothstep(54.0, 28.0, t_hi);
-				const half ssr_weight = border_fade * dist_fade;
+				const half ssr_weight = border_fade * dist_fade * (1 - ice * saturate(surface.roughness * 2));
 				const half3 ssr_color = bindless_textures_half4[descriptor_index(camera.texture_refraction_index)].SampleLevel(sampler_linear_clamp, hit_uv, 0).rgb;
 				water_refl = lerp(water_refl, ssr_color * surface.F, ssr_weight);
 			}
@@ -2639,6 +2913,9 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 #endif // OBJECTSHADER_USE_COMMON
 	TiledLighting(surface, lighting, flat_tile_index, camera);
 #ifdef OBJECTSHADER_USE_COMMON
+	// The points on the snow flash with the light that falls on it:
+	lighting.direct.specular += snow_glitter * lighting.direct.diffuse;
+
 	// The caustics of the water: the direct light of the sun and lamps is gathered into wandering lines (brighter on them,
 	//	darker between them), only where it reaches, so not in the shadows, fading out cleanly with distance:
 	[branch]
@@ -2804,17 +3081,18 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 		else
 		{
 			// Soft shoreline contact feather and subtle animated foam anchored on unperturbed shoreline depth
-			const half water_edge_fade = (half)smoothstep(0.0, 0.18, shore_depth);
+			const half water_edge_fade = lerp((half)smoothstep(0.0, 0.18, shore_depth), 1, ice);
 			lighting.direct.specular *= water_edge_fade;
 			lighting.indirect.specular *= water_edge_fade;
 			surface.F *= water_edge_fade;
 
 			const float foam_band = smoothstep(0.22, 0.015, shore_depth) * smoothstep(0.0, 0.025, shore_depth);
 			const float foam_noise = 0.5 + 0.5 * sin(water_wave_xy.x * 18.0 + GetTime() * 1.9 + sin(water_wave_xy.y * 14.0 - GetTime() * 1.3));
-			const half water_shore_foam = (half)(foam_band * smoothstep(0.32, 0.92, foam_noise) * 0.42);
+			const half water_shore_foam = (half)(foam_band * smoothstep(0.32, 0.92, foam_noise) * 0.42) * (1 - ice);
 			surface.albedo = lerp(surface.albedo, half3(0.84h, 0.90h, 0.92h), water_shore_foam);
 			surface.refraction.a *= (1.0h - water_shore_foam);
 		}
+		surface.refraction.a *= 1 - ice_opacity;
 		color.a = 1;
 	}
 #endif // WATER

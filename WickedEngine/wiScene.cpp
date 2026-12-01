@@ -928,6 +928,14 @@ namespace wi::scene
 		shaderscene.weather.rain_wetness = weather.rain_wetness;
 		shaderscene.weather.rain_color = weather.rain_color;
 		shaderscene.weather.block_light_color = weather.block_light_color;
+		shaderscene.weather.rain_sway = weather.rain_sway;
+		shaderscene.weather.snow_cover = weather.snow_cover;
+		shaderscene.weather.snow_depth = weather.snow_depth;
+		shaderscene.weather.snow_line = weather.snow_line;
+		shaderscene.weather.snow_line_range = weather.snow_line_range;
+		shaderscene.weather.texture_snow_color = weather.snowColorMap.IsValid() ? device->GetDescriptorIndex(&weather.snowColorMap.GetTexture(), SubresourceType::SRV, weather.snowColorMap.GetTextureSRGBSubresource()) : -1;
+		shaderscene.weather.texture_snow_normal = weather.snowNormalMap.IsValid() ? device->GetDescriptorIndex(&weather.snowNormalMap.GetTexture(), SubresourceType::SRV) : -1;
+		shaderscene.weather.texture_ice = weather.iceMap.IsValid() ? device->GetDescriptorIndex(&weather.iceMap.GetTexture(), SubresourceType::SRV) : -1;
 
 		shaderscene.ddgi.grid_dimensions = ddgi.grid_dimensions;
 		shaderscene.ddgi.probe_count = ddgi.grid_dimensions.x * ddgi.grid_dimensions.y * ddgi.grid_dimensions.z;
@@ -5513,7 +5521,12 @@ namespace wi::scene
 		if (weather.rain_amount > 0)
 		{
 			GraphicsDevice* device = wi::graphics::GetDevice();
-			rainEmitter.opacityCurveControlPeakStart = 0;
+			// The curve is a texture, it is only made again when it changes:
+			if (rainEmitter.opacityCurveControlPeakStart != weather.rain_fade_in || !rainEmitter.GetOpacityCurveTex()->IsValid())
+			{
+				rainEmitter.SetOpacityCurveControl(weather.rain_fade_in, std::max(0.5f, weather.rain_fade_in));
+			}
+			rainEmitter.rotation = weather.rain_square ? 0.5f : 0.0f;
 			rainEmitter._flags |= wi::EmittedParticleSystem::FLAG_USE_RAIN_BLOCKER;
 			rainEmitter.shaderType = wi::EmittedParticleSystem::PARTICLESHADERTYPE::SOFT_LIGHTING;
 			rainEmitter.SetCollidersDisabled(true);
@@ -5523,8 +5536,9 @@ namespace wi::scene
 			{
 				rainEmitter.SetMaxParticleCount(target_max_particle_count);
 			}
-			rainEmitter.count = wi::math::Lerp(0, (float)target_max_particle_count, weather.rain_amount);
-			rainEmitter.life = 1;
+			// Drops that fly longer are emitted less often, the amount is how many there are at once:
+			rainEmitter.count = wi::math::Lerp(0, (float)target_max_particle_count, weather.rain_amount) / std::max(0.1f, weather.rain_life);
+			rainEmitter.life = weather.rain_life;
 			rainEmitter.size = weather.rain_scale;
 			rainEmitter.random_factor = weather.windRandomness;
 			rainEmitter.random_life = 1;
@@ -5539,7 +5553,13 @@ namespace wi::scene
 			rainMaterial.subsurfaceScattering = XMFLOAT4(1, 1, 1, 2);
 			rainMaterial.userBlendMode = BLENDMODE_ALPHA;
 			rainMaterial.baseColor = weather.rain_color;
-			if (!rainMaterial.textures[MaterialComponent::BASECOLORMAP].resource.IsValid())
+			if (weather.rain_square)
+			{
+				// Without textures the particles are squares
+				rainMaterial.textures[MaterialComponent::BASECOLORMAP].resource = {};
+				rainMaterial.textures[MaterialComponent::NORMALMAP].resource = {};
+			}
+			if (!weather.rain_square && !rainMaterial.textures[MaterialComponent::BASECOLORMAP].resource.IsValid())
 			{
 				Texture gradientTex = wi::texturehelper::CreateGradientTexture(
 					wi::texturehelper::GradientType::Circular,
@@ -5556,7 +5576,7 @@ namespace wi::scene
 				wi::renderer::AddDeferredBlockCompression(gradientTex, gradientTexBC);
 				rainMaterial.textures[MaterialComponent::BASECOLORMAP].resource.SetTexture(gradientTexBC);
 			}
-			if (!rainMaterial.textures[MaterialComponent::NORMALMAP].resource.IsValid())
+			if (!weather.rain_square && !rainMaterial.textures[MaterialComponent::NORMALMAP].resource.IsValid())
 			{
 				Texture gradientTex = wi::texturehelper::CreateLensDistortionNormalMap(
 					32, 32

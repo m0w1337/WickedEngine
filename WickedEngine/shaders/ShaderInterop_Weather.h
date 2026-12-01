@@ -388,6 +388,16 @@ struct alignas(16) ShaderWeather
 
 	float4 block_light_color; // rgb: the light of a vertex with full block light, see WeatherComponent::block_light_color
 
+	float snow_cover; // see WeatherComponent::snow_cover
+	float snow_line;
+	float snow_line_range;
+	int texture_snow_color;
+
+	int texture_snow_normal;
+	float rain_sway; // see WeatherComponent::rain_sway
+	float snow_depth; // see WeatherComponent::snow_depth
+	int texture_ice; // see WeatherComponent::iceMap
+
 	ShaderFog fog;
 	ShaderWind wind;
 	ShaderOcean ocean;

@@ -146,6 +146,7 @@ namespace wi::scene
 			FLOW = 1 << 24, // two layers of the maps move against each other, see SetFlow()
 			ORE_OVERLAY = 1 << 25, // procedural world-space ore veins blended over host rock from SHEENCOLORMAP/CLEARCOATNORMALMAP/CLEARCOATMAP using userdata
 			VERTEX_FLOW = 1 << 26, // the second uv set is a flow direction, see SetVertexFlow()
+			WORLD_COLOR_NOISE = 1 << 27, // slow variation of the base color over the world position, see SetWorldColorNoise()
 		};
 		uint32_t _flags = CAST_SHADOW;
 
@@ -317,6 +318,11 @@ namespace wi::scene
 		constexpr bool IsVertexFlow() const { return _flags & VERTEX_FLOW; }
 		constexpr void SetOreOverlay(bool value = true) { SetDirty(); set_flag(_flags, ORE_OVERLAY, value); }
 		constexpr bool IsOreOverlay() const { return _flags & ORE_OVERLAY; }
+		// Varies the luminance and slightly the warmth of the base color with 3D noise over the world position, so that the
+		//	repetition of a tiled texture is less visible on large surfaces. Meant for static opaque meshes, on a moving object
+		//	the color would change while it moves. Not used by the unlit, water and transparent shaders.
+		constexpr void SetWorldColorNoise(bool value = true) { SetDirty(); set_flag(_flags, WORLD_COLOR_NOISE, value); }
+		constexpr bool IsWorldColorNoise() const { return _flags & WORLD_COLOR_NOISE; }
 		constexpr void SetOcclusionEnabled_Primary(bool value) { SetDirty(); set_flag(_flags, OCCLUSION_PRIMARY, value); }
 		constexpr void SetOcclusionEnabled_Secondary(bool value) { SetDirty(); set_flag(_flags, OCCLUSION_SECONDARY, value); }
 
@@ -2038,8 +2044,19 @@ namespace wi::scene
 		float rain_speed = 1;
 		float rain_scale = 0.005f;
 		float rain_splash_scale = 0.1f;
+		float rain_life = 1; // seconds, how long a drop flies
+		float rain_sway = 0; // meters per second, how fast the drops swing to the sides while they fall (snow flakes)
+		bool rain_square = false; // the drops are plain squares (snow flakes), instead of round and soft
+		float rain_fade_in = 0; // 0 to 1, the part of its life that a drop needs to become visible
 		float rain_wetness = 0; // 0 to 1, how wet the surfaces of MaterialComponent::SetRainWetness() are where the rain reaches them
 		XMFLOAT4 rain_color = XMFLOAT4(0.6f, 0.8f, 1, 0.5f);
+		// Snow on the surfaces of MaterialComponent::SetRainWetness() that face up: snow_cover (0 to 1) lies above the snow line,
+		//	higher above it there is always snow. The height of the line is snow_line + the climate of the vertex (0 to 1, in
+		//	its atlas uv) * snow_line_range. A snow_line_range of 0 turns the snow off.
+		float snow_cover = 0;
+		float snow_depth = 0; // meters, how far surfaces of the kind snow (3) in the atlas uv are lifted above the line, at most half a meter
+		float snow_line = 0;
+		float snow_line_range = 0;
 		XMFLOAT4 block_light_color = XMFLOAT4(0, 0, 0, 0); // rgb: the light at full level for MaterialComponent::SetBlockLight()
 
 		wi::Ocean::OceanParameters oceanParameters;
@@ -2055,6 +2072,11 @@ namespace wi::scene
 		wi::Resource skyMap;
 		wi::Resource colorGradingMap;
 		wi::Resource volumetricCloudsWeatherMapFirst;
+		wi::Resource snowColorMap; // optional, tiled over the world with 2 meters
+		wi::Resource snowNormalMap;
+		// Optional, the fine details of the ice on water, tiled with 2 meters: r: brightness (crumbs, scratches), g: roughness,
+		//	b: transmission (bubbles)
+		wi::Resource iceMap;
 		wi::Resource volumetricCloudsWeatherMapSecond;
 		XMFLOAT4 stars_rotation_quaternion = XMFLOAT4(0, 0, 0, 1);
 

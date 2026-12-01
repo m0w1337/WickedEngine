@@ -54,6 +54,15 @@ void main(uint3 DTid : SV_DispatchThreadID, uint Gid : SV_GroupIndex)
 	particle.velocity += particle.force * dt;
 	particle.position += particle.velocity * dt;
 
+	// Snow flakes dance (WeatherComponent::rain_sway), each with its own rhythm. Only the position, the velocity stays:
+	if ((xEmitterOptions & EMITTER_OPTION_BIT_USE_RAIN_BLOCKER) && GetWeather().rain_sway > 0)
+	{
+		const float phase = float(particleIndex % 1024u) * 2.399;
+		const float rhythm = 0.7 + float(particleIndex % 7u) * 0.1;
+		const float t = GetTime() * rhythm;
+		particle.position += float3(sin(t * 1.9 + phase) + 0.5 * sin(t * 3.1 + phase * 2.3), 0.45 * sin(t * 2.7 + phase * 1.7), cos(t * 1.6 + phase * 1.3) + 0.5 * cos(t * 2.9 + phase * 0.7)) * GetWeather().rain_sway * dt;
+	}
+
 	// reset force for next frame:
 	particle.force = 0;
 

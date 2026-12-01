@@ -166,14 +166,12 @@ namespace wi::input::rawinput
 				{
 					mouse.delta_position.y += (float)rawmouse.lLastY;
 				}
-				if (rawmouse.usButtonFlags == RI_MOUSE_WHEEL)
-				{
-					mouse.delta_wheel += float((SHORT)rawmouse.usButtonData) / float(WHEEL_DELTA);
-				}
 			}
-			else if (raw.data.mouse.usFlags == MOUSE_MOVE_ABSOLUTE)
+			// Absolute coordinates come from remote desktops, they are not used here
+
+			if (rawmouse.usButtonFlags == RI_MOUSE_WHEEL)
 			{
-				// for some reason we never get absolute coordinates with raw input...
+				mouse.delta_wheel += float((SHORT)rawmouse.usButtonData) / float(WHEEL_DELTA);
 			}
 
 			if (rawmouse.usButtonFlags == RI_MOUSE_LEFT_BUTTON_DOWN)

@@ -104,6 +104,11 @@ float4 main(VertextoPixel input) : SV_TARGET
 		N.z = -sin(PI * length(input.unrotated_uv));
 		N.xz += normal.rg;
 		N = mul((float3x3)camera.inverse_view, N);
+		// The squares of WeatherComponent::rain_square (no texture) are flat, the round shading would show a ball on them:
+		if ((xEmitterOptions & EMITTER_OPTION_BIT_USE_RAIN_BLOCKER) && !material.textures[BASECOLORMAP].IsValid())
+		{
+			N = float3(0, 1, 0) - camera.forward;
+		}
 		N = normalize(N);
 		
 		float3 V = input.GetViewVector();
