@@ -1596,6 +1596,16 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 
 	ShaderMaterial material = GetMaterial();
 
+#if defined(TRANSPARENT) && defined(CLEARCOAT) && defined(OBJECTSHADER_USE_UVSETS)
+	const float refraction_thickness = material.IsOreOverlay() ? 0 : f16tof32(material.userdata.w);
+	float ice_edge_weight = 1;
+	if (refraction_thickness > 0)
+	{
+		const float2 edge = DecodeEdgeDistance(edge_encoded);
+		ice_edge_weight = smoothstep(0.01, 0.08, min(edge.x, edge.y));
+	}
+#endif // TRANSPARENT && CLEARCOAT && OBJECTSHADER_USE_UVSETS
+
 
 #ifdef OBJECTSHADER_USE_NORMAL
 #if !defined(PREPASS) && !defined(DEPTHONLY)
@@ -2575,6 +2585,15 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 #endif // OBJECTSHADER_USE_TANGENT
 
 	surface.clearcoat.N = normalize(surface.clearcoat.N);
+#if defined(TRANSPARENT) && defined(OBJECTSHADER_USE_UVSETS)
+	if (refraction_thickness > 0)
+	{
+		// Sub-pixel reflections from the narrow bevel strips read as bright grid lines.
+		surface.roughness = lerp(max(surface.roughness, 0.35), surface.roughness, ice_edge_weight);
+		surface.clearcoat.roughness = lerp(0.42, surface.clearcoat.roughness, ice_edge_weight);
+		surface.clearcoat.factor *= lerp(0.35, 1, ice_edge_weight);
+	}
+#endif // TRANSPARENT && OBJECTSHADER_USE_UVSETS
 
 #endif // OBJECTSHADER_USE_UVSETS
 #endif // CLEARCOAT
@@ -2874,6 +2893,35 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 			const float2 normal2D = mul((float3x3)camera.view, surface.N.xyz).xy;
 			float2 perturbatedRefrTexCoords = ScreenCoord.xy + normal2D * lerp(material.GetRefraction(), 0.1, material.GetCloak());
 			float mip = (material.IsOreOverlay() ? 0.04 : lerp(surface.roughness, 0.1, material.GetCloak())) * mipLevels;
+#if defined(CLEARCOAT) && defined(OBJECTSHADER_USE_UVSETS)
+			[branch]
+			if (refraction_thickness > 0 && camera.texture_depth_index >= 0)
+			{
+				const float2 uv = ScreenCoord.xy;
+				perturbatedRefrTexCoords = uv;
+				const float ior = f16tof32(material.userdata.w >> 16u);
+				const float3 normal = normalize(lerp(surface.facenormal, surface.N, 0.12));
+				const float3 bent = refract(-surface.V, normal, rcp(ior));
+				const float ray_length = refraction_thickness / max(-dot(bent, normal), 0.4);
+				const float4 clip = mul(camera.view_projection, float4(surface.P + bent * ray_length, 1));
+				if (clip.w > 1e-4)
+				{
+					float2 offset = clipspace_to_uv(clip.xy / clip.w) - uv;
+					offset *= min(1.0, material.GetRefraction() / max(length(offset), 1e-5));
+					// The voxel bevel bends the reflection, but must not smear the background
+					// across narrow chamfer triangles or opaque neighbors.
+					offset *= ice_edge_weight;
+					const float2 candidate = uv + offset;
+					if (all(candidate > 0) && all(candidate < 1))
+					{
+						const float foreground = texture_depth.SampleLevel(sampler_point_clamp, candidate, 0);
+						const float gap = compute_lineardepth(foreground) - compute_lineardepth(input.pos.z);
+						const float visible = foreground == 0 ? 1 : smoothstep(0.015, 0.10, gap);
+						perturbatedRefrTexCoords += offset * visible;
+					}
+				}
+			}
+#endif // CLEARCOAT && OBJECTSHADER_USE_UVSETS
 			float chromatic = (material.IsOreOverlay() ? (material.GetChromaticAberration() * 0.38) : material.GetChromaticAberration()) / size;
 			half refractiveColorR = texture_refraction.SampleLevel(sampler_linear_clamp, perturbatedRefrTexCoords + float2(1, 1) * chromatic, mip).r;
 			half refractiveColorG = texture_refraction.SampleLevel(sampler_linear_clamp, perturbatedRefrTexCoords + float2(0, 0) * chromatic, mip).g;
