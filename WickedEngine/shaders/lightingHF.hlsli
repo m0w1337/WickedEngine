@@ -153,6 +153,14 @@ inline half attenuation_pointlight(in half dist2, in half range, in half range2_
 	dist_per_range *= dist_per_range; // pow4
 	return saturate(1 - dist_per_range) / max(0.0001, dist2);
 }
+// A fire held in the hand: with the inverse square a wall at arm's length is hundreds of times brighter than one
+//	ten metres away. Here the source acts as if it were two metres farther off, so near surfaces stay moderate
+//	and the light carries, and it fades out smoothly at the range:
+inline half attenuation_pointlight_soft(in half dist2, in half range2_rcp)
+{
+	half window = saturate(1 - dist2 * range2_rcp);
+	return window * window / (dist2 + 4.0);
+}
 inline void light_point(in ShaderEntity light, in Surface surface, inout Lighting lighting, in half shadow_mask = 1)
 {
 	if (shadow_mask <= 0.001)
@@ -217,7 +225,7 @@ inline void light_point(in ShaderEntity light, in Surface surface, inout Lightin
 		light_color *= mask.rgb * mask.a;
 	}
 		
-	light_color *= attenuation_pointlight(dist2, range, light.GetRange2Rcp());
+	light_color *= light.IsSoftFalloff() ? attenuation_pointlight_soft(dist2, light.GetRange2Rcp()) : attenuation_pointlight(dist2, range, light.GetRange2Rcp());
 
 	lighting.direct.diffuse = mad(light_color, BRDF_GetDiffuse(surface, surface_to_light), lighting.direct.diffuse);
 

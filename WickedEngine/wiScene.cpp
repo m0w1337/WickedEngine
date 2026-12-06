@@ -920,6 +920,12 @@ namespace wi::scene
 		shaderscene.weather.ocean.texture_gradientmap = device->GetDescriptorIndex(ocean.getGradientMap(), SubresourceType::SRV);
 		shaderscene.weather.stars = weather.stars;
 		XMStoreFloat4(&shaderscene.weather.stars_rotation, XMQuaternionNormalize(XMQuaternionInverse(XMLoadFloat4(&weather.stars_rotation_quaternion))));
+		shaderscene.weather.moon_direction = wi::math::pack_half3(weather.moonDirection);
+		shaderscene.weather.moon_phase = weather.moonPhase;
+		shaderscene.weather.moon_light = weather.moonLight;
+		shaderscene.weather.moon_size = weather.moonSize;
+		shaderscene.weather.twilight = weather.twilight;
+		shaderscene.weather.stars_visibility = weather.starsVisibility;
 		shaderscene.weather.rain_amount = weather.rain_amount;
 		shaderscene.weather.rain_length = weather.rain_length;
 		shaderscene.weather.rain_speed = weather.rain_speed;
@@ -5164,7 +5170,8 @@ namespace wi::scene
 					weather.sunColor.y *= light.intensity;
 					weather.sunColor.z *= light.intensity;
 					weather.sunDirection = light.direction;
-					weather.stars_rotation_quaternion = light.rotation;
+					if (!weather.starsRotationFixed)
+						weather.stars_rotation_quaternion = light.rotation;
 				}
 				break;
 			case LightComponent::SPOT:

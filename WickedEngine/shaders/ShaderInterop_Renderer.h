@@ -102,6 +102,7 @@ enum SHADERMATERIAL_OPTIONS
 	SHADERMATERIAL_OPTION_BIT_ORE_OVERLAY = 1 << 19,
 	SHADERMATERIAL_OPTION_BIT_VERTEX_FLOW = 1 << 20,
 	SHADERMATERIAL_OPTION_BIT_WORLD_COLOR_NOISE = 1 << 21,
+	SHADERMATERIAL_OPTION_BIT_GLOW_PULSE = 1 << 22,
 };
 
 #ifndef __cplusplus
@@ -515,6 +516,7 @@ struct alignas(32) ShaderMaterial
 	inline bool IsOreOverlay() { return GetOptions() & SHADERMATERIAL_OPTION_BIT_ORE_OVERLAY; }
 	inline bool IsVertexFlow() { return GetOptions() & SHADERMATERIAL_OPTION_BIT_VERTEX_FLOW; }
 	inline bool IsWorldColorNoise() { return GetOptions() & SHADERMATERIAL_OPTION_BIT_WORLD_COLOR_NOISE; }
+	inline bool IsGlowPulse() { return GetOptions() & SHADERMATERIAL_OPTION_BIT_GLOW_PULSE; }
 	inline bool IsCastingShadow() { return GetOptions() & SHADERMATERIAL_OPTION_BIT_CAST_SHADOW; }
 	inline bool IsTransparent() { return GetOptions() & SHADERMATERIAL_OPTION_BIT_TRANSPARENT; }
 	inline bool IsAdditive() { return GetOptions() & SHADERMATERIAL_OPTION_BIT_ADDITIVE; }
@@ -916,6 +918,7 @@ enum SHADER_ENTITY_FLAGS
 	ENTITY_FLAG_LIGHT_VOLUMETRICCLOUDS = 1 << 2,
 	ENTITY_FLAG_DECAL_BASECOLOR_ONLY_ALPHA = 1 << 3,
 	ENTITY_FLAG_CAPSULE_SHADOW_COLLIDER = 1 << 4,
+	ENTITY_FLAG_LIGHT_SOFT_FALLOFF = 1 << 5, // point light: flattened near the source, reaching farther (see attenuation_pointlight_soft)
 };
 
 struct alignas(16) ShaderEntity
@@ -1032,6 +1035,10 @@ struct alignas(16) ShaderEntity
 	inline bool IsStaticLight()
 	{
 		return GetFlags() & ENTITY_FLAG_LIGHT_STATIC;
+	}
+	inline bool IsSoftFalloff()
+	{
+		return GetFlags() & ENTITY_FLAG_LIGHT_SOFT_FALLOFF;
 	}
 	inline half GetGravity()
 	{

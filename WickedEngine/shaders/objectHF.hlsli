@@ -1796,6 +1796,10 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 		else
 		{
 			surface.emissiveColor *= emissiveMap.rgb * emissiveMap.a;
+			if (material.IsGlowPulse())
+			{
+				surface.emissiveColor *= GlowPulse(emissiveMap.a, surface.P);
+			}
 		}
 	}
 #endif // OBJECTSHADER_USE_UVSETS
@@ -2922,12 +2926,24 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 				}
 			}
 #endif // CLEARCOAT && OBJECTSHADER_USE_UVSETS
+			half3 refraction_tint = lerp(surface.albedo, 1, material.GetCloak());
+#if defined(CLEARCOAT) && defined(OBJECTSHADER_USE_UVSETS)
+			if (refraction_thickness > 0)
+			{
+				// Ice and amber: what lies behind keeps its brightness and takes the hue of the material. Multiplied with
+				//	the albedo it was as dark and as patterned as the block itself, which looked opaque, and blurred with
+				//	the roughness of the clouded inside nothing behind it could be made out:
+				const half3 hue = surface.albedo / max(max(surface.albedo.r, max(surface.albedo.g, surface.albedo.b)), 0.001);
+				refraction_tint = lerp(1, hue, 0.75);
+				mip *= 0.3;
+			}
+#endif // CLEARCOAT && OBJECTSHADER_USE_UVSETS
 			float chromatic = (material.IsOreOverlay() ? (material.GetChromaticAberration() * 0.38) : material.GetChromaticAberration()) / size;
 			half refractiveColorR = texture_refraction.SampleLevel(sampler_linear_clamp, perturbatedRefrTexCoords + float2(1, 1) * chromatic, mip).r;
 			half refractiveColorG = texture_refraction.SampleLevel(sampler_linear_clamp, perturbatedRefrTexCoords + float2(0, 0) * chromatic, mip).g;
 			half refractiveColorB = texture_refraction.SampleLevel(sampler_linear_clamp, perturbatedRefrTexCoords - float2(1, 1) * chromatic, mip).b;
 			half3 refractiveColor = half3(refractiveColorR, refractiveColorG, refractiveColorB);
-			surface.refraction.rgb = lerp(surface.albedo, 1, material.GetCloak()) * refractiveColor.rgb;
+			surface.refraction.rgb = refraction_tint * refractiveColor.rgb;
 			surface.refraction.a = surface.transmission;
 		}
 	}

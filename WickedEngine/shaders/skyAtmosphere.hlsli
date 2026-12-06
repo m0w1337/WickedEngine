@@ -442,13 +442,53 @@ half3 GetSunLuminance(float3 worldPosition, float3 worldDirection, float3 sunDir
 		if (GetWeather().stars > 0)
 		{
 			float3 stars_direction = rotate_vector(worldDirection, GetWeather().stars_rotation);
-			float stars_visibility = pow(saturate(1 - sunDirection.y), 2);
+			float stars_visibility = GetWeather().stars_visibility >= 0 ? GetWeather().stars_visibility : pow(saturate(1 - sunDirection.y), 2);
 			float stars_density_at_maximum = lerp(22, 8, GetWeather().stars);
 			float stars_threshold = lerp(32, stars_density_at_maximum, stars_visibility); // modifies the number of stars that are visible
 			float stars_exposure = lerp(0, 512, stars_visibility); // modifies the overall strength of the stars
 			float stars = saturate(pow(noise_gradient_3D(stars_direction * 300), stars_threshold)) * stars_exposure;
 			stars *= lerp(0.4, 1.4, noise_gradient_3D(stars_direction * 256 + GetTime())); // time based flickering
 			retval += stars;
+			// VoxelSandbox: the night sky is not black, a dark blue that is a little brighter towards the horizon
+			if (GetWeather().stars_visibility >= 0)
+			{
+				retval += float3(0.010, 0.019, 0.046) * stars_visibility * (1 + 1.5 * pow(1 - saturate(worldDirection.y), 4));
+				// With the sun at the horizon the high sky of the engine is nearly black, in the dusk it is a deep blue:
+				retval += float3(0.035, 0.085, 0.23) * GetWeather().twilight * saturate(worldDirection.y * 3 + 0.1);
+			}
+		}
+
+		// VoxelSandbox: the moon, a lit sphere with seas and a phase. It hides the stars behind it.
+		const float moon_light = GetWeather().moon_light;
+		if (moon_light > 0)
+		{
+			const float3 moon_direction = normalize(unpack_half3(GetWeather().moon_direction));
+			const float moon_radius = sin(0.5 * GetWeather().moon_size * PI / 180.0);
+			const float3 moon_right = normalize(cross(float3(0, 1, 0), moon_direction));
+			const float3 moon_up = cross(moon_direction, moon_right);
+			const float toward = dot(worldDirection, moon_direction);
+			const float2 disc = float2(dot(worldDirection, moon_right), dot(worldDirection, moon_up)) / moon_radius;
+			const float disc_r2 = dot(disc, disc);
+			const float3 moon_color = float3(0.86, 0.92, 1.0);
+			if (toward > 0 && disc_r2 < 1)
+			{
+				const float3 n = float3(disc, sqrt(1 - disc_r2)); // the face of the sphere, z towards the eye
+				const float phase = GetWeather().moon_phase;
+				const float lit = smoothstep(-0.04, 0.10, dot(n, float3(sin(phase), 0, -cos(phase))));
+				// The seas are dark plains, the highlands bright, with a few small craters:
+				const float seas = noise_gradient_3D(n * 1.9 + 3.7) * 0.65 + noise_gradient_3D(n * 4.3 + 11.0) * 0.35;
+				const float craters = noise_gradient_3D(n * 13.0 + 5.0);
+				float albedo = lerp(0.42, 1.0, smoothstep(0.38, 0.62, seas));
+				albedo *= lerp(0.86, 1.08, smoothstep(0.3, 0.7, craters));
+				const float limb = pow(n.z, 0.3);
+				const float edge = saturate((1 - disc_r2) * 14);
+				// (the dark side shows faintly, like in the light of the earth)
+				const float3 moon = moon_color * albedo * limb * lerp(0.012, 1.0, lit) * (48.0 * moon_light);
+				retval = lerp(retval, moon, edge);
+			}
+			// A soft glow around it in the haze of the night:
+			const float moon_lit_part = 0.5 - 0.5 * cos(GetWeather().moon_phase);
+			retval += moon_color * (pow(saturate(toward), 900) * 1.6 + pow(saturate(toward), 90) * 0.12) * moon_light * moon_lit_part;
 		}
 
 		const float3 atmosphereTransmittance = GetAtmosphereTransmittance(worldPosition, worldDirection, atmosphere, transmittanceLutTexture);

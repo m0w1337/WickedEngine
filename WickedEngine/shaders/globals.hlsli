@@ -1058,6 +1058,15 @@ inline half3 SparkleEmissive(half4 emissiveMap, float3 V)
 	const float flash = pow(saturate(wave), 30);
 	return emissiveMap.rgb * (half)flash * (half)step(0.002, random);
 }
+// The slow waves of a glow (MaterialComponent::SetGlowPulse()): two waves travel over the world in different directions
+//	and at different speeds, so the swelling never repeats visibly. The alpha of the emissive map shifts the phase, so
+//	single points (glow worms) each twinkle on their own and clouded glass glows unevenly. Between 0.25 and 1.75, a wave passes in about three seconds.
+inline half GlowPulse(half phase, float3 P)
+{
+	const float first = sin(dot(P, float3(0.9, 0.5, 0.7)) * 1.3 - GetTime() * 2.2 + phase * 12);
+	const float second = sin(dot(P, float3(-0.6, 0.8, 0.3)) * 0.8 + GetTime() * 1.4);
+	return (half)(1 + 0.75 * (0.6 * first + 0.4 * second));
+}
 inline uint GetFrameCount() { return GetFrame().frame_count; }
 inline min16uint2 GetTemporalAASampleRotation() { return uint2(GetFrame().temporalaa_samplerotation & 0xFF, (GetFrame().temporalaa_samplerotation >> 8u) & 0xFF); }
 inline half GetCapsuleShadowFade() { return f16tof32(GetFrame().capsuleshadow_fade_angle); }

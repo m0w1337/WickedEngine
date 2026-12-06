@@ -374,6 +374,16 @@ struct alignas(16) ShaderWeather
 
 	float4 stars_rotation; // quaternion
 
+	// VoxelSandbox: the moon of the realistic sky
+	uint2 moon_direction; // packed half3, towards the moon
+	float moon_phase; // radians: 0 new moon, pi full moon
+	float moon_light; // 0: no moon is drawn, 1: its full brightness
+
+	float stars_visibility; // < 0: the stars follow the height of the sun (default), else 0 to 1
+	float moon_size; // its apex angle in degrees
+	float twilight; // 0 to 1: the blue of the high sky around sunrise and sunset
+	float padding_moon1;
+
 	float sky_rotation_sin;
 	float sky_rotation_cos;
 	float sky_exposure;

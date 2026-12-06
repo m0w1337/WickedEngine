@@ -147,6 +147,7 @@ namespace wi::scene
 			ORE_OVERLAY = 1 << 25, // procedural world-space ore veins blended over host rock from SHEENCOLORMAP/CLEARCOATNORMALMAP/CLEARCOATMAP using userdata
 			VERTEX_FLOW = 1 << 26, // the second uv set is a flow direction, see SetVertexFlow()
 			WORLD_COLOR_NOISE = 1 << 27, // slow variation of the base color over the world position, see SetWorldColorNoise()
+			GLOW_PULSE = 1 << 28, // the emissive map glows in slow waves, see SetGlowPulse()
 		};
 		uint32_t _flags = CAST_SHADOW;
 
@@ -323,6 +324,10 @@ namespace wi::scene
 		//	the color would change while it moves. Not used by the unlit, water and transparent shaders.
 		constexpr void SetWorldColorNoise(bool value = true) { SetDirty(); set_flag(_flags, WORLD_COLOR_NOISE, value); }
 		constexpr bool IsWorldColorNoise() const { return _flags & WORLD_COLOR_NOISE; }
+		// A glow that is alive: the light of the emissive map swells and fades a little in slow waves that travel over the
+		//	world, and every point of the map has its own phase from the alpha of the map (glow worms, glowing glass)
+		constexpr void SetGlowPulse(bool value = true) { SetDirty(); set_flag(_flags, GLOW_PULSE, value); }
+		constexpr bool IsGlowPulse() const { return _flags & GLOW_PULSE; }
 		constexpr void SetOcclusionEnabled_Primary(bool value) { SetDirty(); set_flag(_flags, OCCLUSION_PRIMARY, value); }
 		constexpr void SetOcclusionEnabled_Secondary(bool value) { SetDirty(); set_flag(_flags, OCCLUSION_SECONDARY, value); }
 
@@ -1449,6 +1454,7 @@ namespace wi::scene
 			VISUALIZER = 1 << 2,
 			LIGHTMAPONLY_STATIC = 1 << 3,
 			VOLUMETRICCLOUDS = 1 << 4,
+			SOFT_FALLOFF = 1 << 5, // point light: flattened near the source, reaching farther
 		};
 		uint32_t _flags = EMPTY;
 
@@ -1495,6 +1501,9 @@ namespace wi::scene
 		constexpr void SetVisualizerEnabled(bool value) { set_flag(_flags, VISUALIZER, value); }
 		constexpr void SetStatic(bool value) { set_flag(_flags, LIGHTMAPONLY_STATIC, value); }
 		constexpr void SetVolumetricCloudsEnabled(bool value) { set_flag(_flags, VOLUMETRICCLOUDS, value); }
+
+		constexpr void SetSoftFalloff(bool value) { set_flag(_flags, SOFT_FALLOFF, value); }
+		constexpr bool IsSoftFalloff() const { return _flags & SOFT_FALLOFF; }
 
 		constexpr bool IsCastingShadow() const { return _flags & CAST_SHADOW; }
 		constexpr bool IsVolumetricsEnabled() const { return _flags & VOLUMETRICS; }
@@ -2079,6 +2088,14 @@ namespace wi::scene
 		wi::Resource iceMap;
 		wi::Resource volumetricCloudsWeatherMapSecond;
 		XMFLOAT4 stars_rotation_quaternion = XMFLOAT4(0, 0, 0, 1);
+		// VoxelSandbox: the moon of the realistic sky (not serialized). moonLight 0 draws none.
+		XMFLOAT3 moonDirection = XMFLOAT3(0, -1, 0);
+		float moonPhase = 3.14159265f; // radians: 0 new moon, pi full moon
+		float moonLight = 0;
+		float moonSize = 3.2f; // apex angle in degrees
+		float twilight = 0; // 0 to 1: the blue of the high sky around sunrise and sunset
+		float starsVisibility = -1; // < 0: the stars follow the height of the sun, else 0 to 1
+		bool starsRotationFixed = false; // true: stars_rotation_quaternion is not taken from the sun light
 
 		void Serialize(wi::Archive& archive, wi::ecs::EntitySerializer& seri);
 	};

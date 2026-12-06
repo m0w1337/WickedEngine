@@ -5021,6 +5021,10 @@ void UpdatePerFrameData(
 				shaderentity.SetCubeRemapFar(cubemapDepthRemapFar);
 			}
 
+			if (light.IsSoftFalloff())
+			{
+				shaderentity.SetFlags(ENTITY_FLAG_LIGHT_SOFT_FALLOFF);
+			}
 			if (light.IsCastingShadow())
 			{
 				shaderentity.SetFlags(ENTITY_FLAG_LIGHT_CASTING_SHADOW);
