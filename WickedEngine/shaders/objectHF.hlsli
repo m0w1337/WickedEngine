@@ -2637,13 +2637,20 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	half4 color = surface.baseColor;
 
 #ifdef WATER
+	// The film of water on a salt flat (VoxelSandbox: LIQUID_MIRROR_TINT, no red in the vertex color): it lies still,
+	//	mirrors far more than open water and the wet salt below it is darker, so the sky and the land stand in it
+	half water_mirror = 0;
+#ifdef OBJECTSHADER_USE_COLOR
+	water_mirror = (half)saturate(1 - input.color.r * 2);
+	color.r = lerp(color.r, material.GetBaseColor().r, water_mirror);
+#endif // OBJECTSHADER_USE_COLOR
 	//NORMALMAP
 	half2 bumpColor0 = 0;
 	half2 bumpColor1 = 0;
 	half2 bumpColor2 = 0;
 	const float water_cam_dist = distance(surface.P, camera.position);
 	const float water_wave_fade = saturate(1.0 - (water_cam_dist - 18.0) / 90.0);
-	const float water_normal_strength = material.GetNormalMapStrength() * lerp(0.22, 1.0, water_wave_fade);
+	const float water_normal_strength = material.GetNormalMapStrength() * lerp(0.22, 1.0, water_wave_fade) * lerp(1.0, 0.06, water_mirror);
 	float2 water_wave_xy = surface.P.xz * 0.25;
 	// Ice: the thin edge grows in patches, flowing water and the sides of the water stay free
 	half ice = 0;
@@ -2749,6 +2756,8 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 		surface.f0 = lerp(surface.f0, lerp(0.045, 0.02, drift), ice);
 		surface.N = ice_edge_face ? surface.N : normalize(surface.N + float3(ice_medium, 0, ice_large) * 0.02 * ice * (is_frontface ? 1 : -1));
 	}
+	surface.f0 = lerp(surface.f0, 0.5, water_mirror * (1 - ice));
+	surface.roughness = lerp(surface.roughness, 0.004, water_mirror * (1 - ice));
 	// Recompute Fresnel and reflection vectors from the perturbed wave normal:
 	surface.update();
 
@@ -2797,13 +2806,16 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 			float t_hi = 0.0;
 			float2 hit_uv = 0.0;
 
+			// The mirror of a salt flat reaches to the horizon: after the near steps the ray goes on in steps that grow by a
+			//	third, to about 3 km (mountains, islands in the sky)
+			const int ssr_steps = water_mirror > 0.5 ? 28 : 14;
 			[loop]
-			for (int i = 1; i <= 14; ++i)
+			for (int i = 1; i <= ssr_steps; ++i)
 			{
 				const float fi = float(i);
 				const float prev_fi = fi - 1.0;
-				const float cur_t = 0.25 * fi * fi + 0.35 * fi;
-				const float prev_t = 0.25 * prev_fi * prev_fi + 0.35 * prev_fi;
+				const float cur_t = i > 14 ? 53.9 * pow(1.33, fi - 14.0) : 0.25 * fi * fi + 0.35 * fi;
+				const float prev_t = i > 15 ? 53.9 * pow(1.33, prev_fi - 14.0) : 0.25 * prev_fi * prev_fi + 0.35 * prev_fi;
 				const float step_len = cur_t - prev_t;
 
 				const float3 sample_pos = surface.P + refl_dir * cur_t;
@@ -2833,8 +2845,9 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 
 			if (ssr_hit)
 			{
-				[unroll]
-				for (int j = 0; j < 3; ++j)
+				const int ssr_refine = water_mirror > 0.5 ? 7 : 3;
+				[loop]
+				for (int j = 0; j < ssr_refine; ++j)
 				{
 					const float mid_t = 0.5 * (t_lo + t_hi);
 					const float3 mid_pos = surface.P + refl_dir * mid_t;
@@ -2860,7 +2873,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 
 				const float edge_dist = min(min(hit_uv.x, 1.0 - hit_uv.x), min(hit_uv.y, 1.0 - hit_uv.y));
 				const half border_fade = (half)smoothstep(0.0, 0.10, edge_dist);
-				const half dist_fade = (half)smoothstep(54.0, 28.0, t_hi);
+				const half dist_fade = max((half)smoothstep(54.0, 28.0, t_hi), water_mirror);
 				const half ssr_weight = border_fade * dist_fade * (1 - ice * saturate(surface.roughness * 2));
 				const half3 ssr_color = bindless_textures_half4[descriptor_index(camera.texture_refraction_index)].SampleLevel(sampler_linear_clamp, hit_uv, 0).rgb;
 				water_refl = lerp(water_refl, ssr_color * surface.F, ssr_weight);
@@ -3133,6 +3146,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 		float3 transmittance = saturate(exp(-ray_depth * surface.extinction * color.a));
 		surface.refraction.a = waterfog;
 		surface.refraction.rgb *= transmittance;
+		surface.refraction.rgb *= lerp((half3)1, half3(0.46, 0.52, 0.58), water_mirror);
 
 		if (!is_frontface || camera_in_water)
 		{
