@@ -819,22 +819,22 @@ inline float OreNoise3D(float3 p)
 	return lerp(lerp(x00, x10, u.y), lerp(x01, x11, u.y), u.z);
 }
 
-// World-space macro variation for tiled block materials.
-// Uses the existing continuous 3D gradient noise, so it remains seamless
-// across block faces and chunk borders. RGB only; alpha and PBR channels stay untouched.
+// World-space variation for tiled block materials, only against the repetition of the tiles. It stays faint: the textures
+//	(mostly photogrammetry scans) carry their own variation and FlattenTiledColor() takes the coarse light and dark areas out
+//	of a tile. Spots of 12-40 m with up to 70 % drew a pattern of clouds over the whole land, from afar the details of the
+//	textures average out and only the spots were left.
+// Uses the continuous 3D gradient noise, so it remains seamless across block faces and chunk borders. RGB only; alpha and
+//	PBR channels stay untouched.
 inline half3 ApplyBlockWorldColorNoise(half3 color, float3 world_position)
 {
-	// Approximately 12.5 m and 40 m wavelengths. The second octave prevents
-	// the first one from becoming a new obvious repeating pattern.
-	const float n_near = OreNoise3D(world_position * 0.080 + float3(11.7, 3.1, 7.9));
-	const float n_far  = OreNoise3D(world_position * 0.025 + float3(37.2, 9.4, 21.6));
-	const float n = clamp(n_near * 0.68 + n_far * 0.32, -1.0, 1.0);
-	// About 2.7 m, close to the size of a texture tile but no multiple of it, so it blurs the grid of the tiles.
+	// About 2.7 m, close to the size of a texture tile (2 m, granite 2.55 m) but no multiple of it, so it blurs the grid of the tiles:
 	const float n_small = OreNoise3D(world_position * 0.370 + float3(5.3, 23.9, 14.2));
+	// About 12.5 m, so that a wide surface isn't one even color:
+	const float n_near = OreNoise3D(world_position * 0.080 + float3(11.7, 3.1, 7.9));
 
-	// Mostly luminance variation, plus a small warm/cool shift.
-	const float luminance = 1.0 + n * 0.70 + n_small * 0.28;
-	const float warm = n * 0.12;
+	// Luminance, plus a slight warm/cool shift. The noise mostly stays within +-0.3, a few percent:
+	const float luminance = 1.0 + n_small * 0.10 + n_near * 0.06;
+	const float warm = n_near * 0.02;
 	const half3 tint = (half3)(float3(luminance + warm, luminance, luminance - warm));
 	return color * tint;
 }
