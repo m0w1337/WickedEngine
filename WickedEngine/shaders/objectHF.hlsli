@@ -563,6 +563,33 @@ PixelInput vertex_to_pixel_export(VertexInput input)
 }
 
 
+// The leaf cards of the tree crowns hold their own coordinates in the second uv set instead of edge distances, -1 to 1
+//	from their middle plus this offset (LEAF_CARD_UV in vsChunkMesher.h). Outside of the pixel shader block, the vertex
+//	shader of the shadows (shadowVS_alphatest, OBJECTSHADER_SKIP_LEAF_CARDS) uses them too:
+static const float LEAF_CARD_OFFSET = 64;
+inline bool IsLeafCard(float2 encoded)
+{
+	return encoded.x > LEAF_CARD_OFFSET * 0.75;
+}
+// How much of the leaves of a leaf card stay: all in the middle, none at the border. The border is ragged at the size of a
+//	few leaves (value noise on the texture), so the card looks like a loose cluster of leaves and not like a square.
+//	uv: the texture coordinates of the leaves (about 0.5 per meter)
+inline half LeafCardKeep(float2 uv, float2 encoded)
+{
+	const float distance = length(encoded - LEAF_CARD_OFFSET);
+	const float2 cell = uv * 40;
+	const float2 i = floor(cell);
+	const float2 f = cell - i;
+	const float2 s = f * f * (3 - 2 * f);
+	const int2 c = int2(i);
+	const float n00 = hash1(uint(c.x) * 73856093U ^ uint(c.y) * 19349663U);
+	const float n10 = hash1(uint(c.x + 1) * 73856093U ^ uint(c.y) * 19349663U);
+	const float n01 = hash1(uint(c.x) * 73856093U ^ uint(c.y + 1) * 19349663U);
+	const float n11 = hash1(uint(c.x + 1) * 73856093U ^ uint(c.y + 1) * 19349663U);
+	const float noise = lerp(lerp(n00, n10, s.x), lerp(n01, n11, s.x), s.y);
+	return (half)saturate((0.92 + 0.36 * (noise - 0.5) - distance) / 0.3);
+}
+
 // OBJECT SHADER PROTOTYPE
 ///////////////////////////
 
@@ -571,7 +598,18 @@ PixelInput vertex_to_pixel_export(VertexInput input)
 // Vertex shader base:
 PixelInput main(VertexInput input)
 {
-	return vertex_to_pixel_export(input);
+	PixelInput Out = vertex_to_pixel_export(input);
+#if defined(OBJECTSHADER_SKIP_LEAF_CARDS) && defined(OBJECTSHADER_USE_UVSETS)
+	// The leaf cards cast no shadows (many layers of cutout leaves, expensive in the shadow maps; the leaf blocks cast
+	//	the shadow of the crown): all corners of a card go to one place outside the view, its triangles are dropped
+	//	before they are drawn.
+	[branch]
+	if (IsLeafCard(Out.uvsets.zw))
+	{
+		Out.pos = float4(2, 2, 2, 1);
+	}
+#endif // OBJECTSHADER_SKIP_LEAF_CARDS && OBJECTSHADER_USE_UVSETS
+	return Out;
 }
 
 #endif // OBJECTSHADER_COMPILE_VS
@@ -1712,6 +1750,13 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 		surface.baseColor.a *= material.textures[TRANSPARENCYMAP].Sample(sampler_objectshader, uvsets).r;
 	}
 #endif // PREPASS || TRANSPARENT
+
+	// The leaves of a leaf card thin out towards its border (the cards cast no shadows, see OBJECTSHADER_SKIP_LEAF_CARDS):
+	[branch]
+	if (material.GetAlphaTest() > 0 && IsLeafCard(edge_encoded))
+	{
+		surface.baseColor.a *= LeafCardKeep(uv0_pre_pom, edge_encoded);
+	}
 
 #endif // OBJECTSHADER_USE_UVSETS
 

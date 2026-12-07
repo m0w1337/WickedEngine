@@ -3766,6 +3766,20 @@ void UpdateVisibility(Visibility& vis)
 
 			const AABB& aabb = vis.scene->aabb_objects[args.jobIndex];
 
+			// The meshlet buffer is sized by this count (UpdateRenderData). The GPU (meshlet_prepareCS) gives meshlets to every
+			//	instance whose bounding sphere is in the camera frustum, also to the ones that this culling leaves out (other
+			//	layers, not opaque, outside of the box test, occluded). With less room than that, the meshlets of the instances
+			//	that came last in that frame were not written, and their pixels were resolved as sky from the visibility buffer
+			//	(the volumetric clouds were drawn over whole hills for single frames). So they are counted like the GPU tests
+			//	them, a little wider for the precision:
+			{
+				const ObjectComponent& object = vis.scene->objects[args.jobIndex];
+				if (object.meshletCount > 0 && vis.camera->frustum.CheckSphere(object.center, object.radius * 1.01f + 1.0f))
+				{
+					vis.meshlet_counter.fetch_add(object.meshletCount, std::memory_order_relaxed);
+				}
+			}
+
 			if ((aabb.layerMask & vis.layerMask) && vis.frustum.CheckBoxFast(aabb))
 			{
 				const ObjectComponent& object = vis.scene->objects[args.jobIndex];
@@ -3802,10 +3816,6 @@ void UpdateVisibility(Visibility& vis)
 					}
 
 					const uint32_t filterMask = object.GetFilterMask();
-					if (filterMask & FILTER_OPAQUE)
-					{
-						vis.meshlet_counter.fetch_add(object.meshletCount, std::memory_order_relaxed);
-					}
 					if (filterMask & FILTER_TRANSPARENT)
 					{
 						vis.transparents_visible.store(true);
@@ -3938,6 +3948,9 @@ void UpdateVisibility(Visibility& vis)
 			for (size_t i = 0; i < vis.scene->hairs.GetCount(); ++i)
 			{
 				const wi::HairParticleSystem& hair = vis.scene->hairs[i];
+				// The GPU prepares meshlets for the hair instances in the frustum without this culling, they all get room (see
+				//	the objects):
+				vis.meshlet_counter.fetch_add(hair.meshletCount, std::memory_order_relaxed);
 				if (!(hair.layerMask & vis.layerMask))
 				{
 					continue;
@@ -3976,7 +3989,6 @@ void UpdateVisibility(Visibility& vis)
 				if (!occluded)
 				{
 					vis.visibleHairs.push_back((uint32_t)i);
-					vis.meshlet_counter.fetch_add(hair.meshletCount, std::memory_order_relaxed);
 				}
 			}
 		});
@@ -4496,6 +4508,7 @@ void UpdatePerFrameData(
 	frameCB.texture_wind_index = device->GetDescriptorIndex(&textures[TEXTYPE_3D_WIND], SubresourceType::SRV);
 	frameCB.cluster_lod_threshold = CLUSTER_LOD_ERROR_THRESHOLD;
 
+	// Room for every meshlet that meshlet_prepareCS can write in this frame, see the count in UpdateVisibility():
 	const uint32_t meshletCount = vis.meshlet_counter.load(std::memory_order_acquire);
 	if (buffers[BUFFERTYPE_MESHLET].desc.size < meshletCount * sizeof(ShaderMeshlet))
 	{
