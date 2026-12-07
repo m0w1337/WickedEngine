@@ -1660,6 +1660,10 @@ using namespace vulkan_internal;
 				vkDestroySemaphore(device->device, sema, nullptr);
 			}
 		}
+		for (auto& sema : async_semaphore_pool)
+		{
+			vkDestroySemaphore(device->device, sema, nullptr);
+		}
 	}
 	GraphicsDevice_Vulkan::CopyAllocator::CopyCMD GraphicsDevice_Vulkan::CopyAllocator::allocate(uint64_t staging_size)
 	{
@@ -1742,6 +1746,10 @@ using namespace vulkan_internal;
 
 			if (!wait_cpu)
 			{
+				// Not from device->new_semaphore(): this can run on a worker thread while SubmitCommandLists hands command list
+				//	dependency semaphores back to that pool before their waits are submitted, and signaling one of those again
+				//	would leave a queue waiting forever. Ours only return once every queue completed the frame that waited on them.
+				std::scoped_lock lock(locker);
 				for (int q = 0; q < QUEUE_COUNT; ++q)
 				{
 					CommandQueue& queue = device->queues[q];
@@ -1750,7 +1758,18 @@ using namespace vulkan_internal;
 
 					auto& signal = signals.emplace_back();
 					signal.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
-					signal.semaphore = device->new_semaphore();
+					if (async_semaphore_pool.empty())
+					{
+						VkSemaphoreCreateInfo info = {};
+						info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+						vulkan_check(vkCreateSemaphore(device->device, &info, nullptr, &signal.semaphore));
+						device->set_semaphore_name(signal.semaphore, "CopyAllocator::semaphore");
+					}
+					else
+					{
+						signal.semaphore = async_semaphore_pool.back();
+						async_semaphore_pool.pop_back();
+					}
 					signal.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
 				}
 				submitInfo.pSignalSemaphoreInfos = signals.data();
@@ -1779,11 +1798,13 @@ using namespace vulkan_internal;
 				CommandQueue& queue = device->queues[q];
 				if (queue.queue == nullptr)
 					continue;
-				std::scoped_lock lock(*queue.locker);
-				queue.submit_waitSemaphoreInfos.push_back(signals.back());
+				// Not into submit_waitSemaphoreInfos directly: this can run on a worker thread (e.g. Scene::Update in a background import)
+				//	while the main thread fills that list without lock in SubmitCommandLists. A lost or doubled wait deadlocks the queues.
+				std::scoped_lock lock(queue.pending_locker);
+				queue.pending_waitSemaphoreInfos.push_back(signals.back());
 				signals.pop_back();
 
-				cmd.semaphores.push_back(queue.submit_waitSemaphoreInfos.back().semaphore);
+				cmd.semaphores.push_back(queue.pending_waitSemaphoreInfos.back().semaphore);
 			}
 
 			std::scoped_lock lock(locker);
@@ -6853,6 +6874,15 @@ using namespace vulkan_internal;
 	}
 	void GraphicsDevice_Vulkan::SubmitCommandLists()
 	{
+		// Take over the waits of async copies that any thread submitted since the last frame:
+		for (int q = 0; q < QUEUE_COUNT; ++q)
+		{
+			CommandQueue& queue = queues[q];
+			std::scoped_lock lck(queue.pending_locker);
+			queue.submit_waitSemaphoreInfos.insert(queue.submit_waitSemaphoreInfos.end(), queue.pending_waitSemaphoreInfos.begin(), queue.pending_waitSemaphoreInfos.end());
+			queue.pending_waitSemaphoreInfos.clear();
+		}
+
 		// Submit resource initialization transitions:
 		{
 			TransitionHandler& transition_handler = GetTransitionHandler();
@@ -7070,7 +7100,7 @@ using namespace vulkan_internal;
 			std::scoped_lock lck(copyAllocator.locker);
 			for (auto& sema : copyAllocator.async_semaphore_recycle[GetBufferIndex()]) // first free this buffer's recycleable semaphores, only after add to it!
 			{
-				free_semaphore(sema);
+				copyAllocator.async_semaphore_pool.push_back(sema);
 			}
 			copyAllocator.async_semaphore_recycle[GetBufferIndex()].clear();
 			while (!copyAllocator.async_worklist.empty() && vkGetFenceStatus(device, copyAllocator.async_worklist.front().fence) == VK_SUCCESS)
@@ -7088,7 +7118,36 @@ using namespace vulkan_internal;
 
 	void GraphicsDevice_Vulkan::WaitForGPU() const
 	{
+		// vkDeviceWaitIdle needs every queue externally synchronized, but other threads can be submitting meanwhile
+		//	(uploads of background loading jobs on queue_init), so all queue lockers are held. Queues of one family share a locker.
+		std::mutex* lockers[QUEUE_COUNT + 2] = {};
+		uint32_t locker_count = 0;
+		auto add_locker = [&](const CommandQueue& queue) {
+			if (queue.queue == VK_NULL_HANDLE || !queue.locker.IsValid())
+				return;
+			for (uint32_t i = 0; i < locker_count; ++i)
+			{
+				if (lockers[i] == queue.locker.get())
+					return;
+			}
+			lockers[locker_count++] = queue.locker.get();
+		};
+		for (auto& queue : queues)
+		{
+			add_locker(queue);
+		}
+		add_locker(queue_init);
+		add_locker(queue_sparse);
+
+		for (uint32_t i = 0; i < locker_count; ++i)
+		{
+			lockers[i]->lock();
+		}
 		vulkan_check(vkDeviceWaitIdle(device));
+		for (uint32_t i = 0; i < locker_count; ++i)
+		{
+			lockers[i]->unlock();
+		}
 	}
 	void GraphicsDevice_Vulkan::ClearPipelineStateCache()
 	{

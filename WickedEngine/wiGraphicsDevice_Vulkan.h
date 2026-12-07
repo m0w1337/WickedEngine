@@ -257,6 +257,11 @@ namespace wi::graphics
 			bool sparse_binding_supported = false;
 			wi::allocator::shared_ptr<std::mutex> locker;
 
+			// Waits for async copies (CopyBufferAsync), which can be submitted from any thread.
+			//	SubmitCommandLists fills the submit lists above without locking, so these only move over at its start:
+			std::mutex pending_locker;
+			wi::vector<VkSemaphoreSubmitInfo> pending_waitSemaphoreInfos;
+
 			void clear();
 			void signal(VkSemaphore semaphore);
 			void wait(VkSemaphore semaphore);
@@ -284,6 +289,7 @@ namespace wi::graphics
 			wi::vector<CopyCMD> freelist;
 			std::deque<CopyCMD> async_worklist;
 			wi::vector<VkSemaphore> async_semaphore_recycle[BUFFERCOUNT];
+			wi::vector<VkSemaphore> async_semaphore_pool; // own pool instead of new_semaphore(), see submit()
 
 			void init(GraphicsDevice_Vulkan* device);
 			void destroy();
