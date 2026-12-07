@@ -12,27 +12,62 @@
 using namespace XInputOnGameInput;
 #endif // PLATFORM_XBOX
 
+#include <atomic>
+#include <chrono>
+#include <thread>
+
 namespace wi::input::xinput
 {
 	XINPUT_STATE controllers[4] = {};
 	bool connected[arraysize(controllers)] = {};
 
+	// XInputGetState on an empty slot enumerates the devices, with a lot of heap work. Asked every frame for every empty
+	// slot, the main thread spent much of the frame there, and while other threads kept the process heap busy it waited
+	// up to 30 ms. So empty slots are probed by a background thread about once per second, and only the slots with a
+	// controller are read every frame.
+	std::atomic<uint32_t> found_slots{ 0 }; // empty slots where the probe found a controller
+	std::atomic<uint32_t> empty_slots{ (1u << arraysize(controllers)) - 1 };
+
+	void ProbeEmptySlots()
+	{
+		for (;;)
+		{
+			const uint32_t empty = empty_slots.load(std::memory_order_relaxed);
+			for (DWORD i = 0; i < arraysize(controllers); i++)
+			{
+				XINPUT_STATE state = {};
+				if ((empty & (1u << i)) && XInputGetState(i, &state) == ERROR_SUCCESS)
+				{
+					found_slots.fetch_or(1u << i, std::memory_order_relaxed);
+				}
+			}
+			std::this_thread::sleep_for(std::chrono::seconds(1));
+		}
+	}
+
 	void Update()
 	{
+		static bool probing = false;
+		if (!probing)
+		{
+			probing = true;
+			std::thread(ProbeEmptySlots).detach();
+		}
+		const uint32_t found = found_slots.exchange(0, std::memory_order_relaxed);
+		uint32_t empty = 0;
 		for (DWORD i = 0; i < arraysize(controllers); i++)
 		{
 			controllers[i] = {};
-			DWORD dwResult = XInputGetState(i, &controllers[i]);
-
-			if (dwResult == ERROR_SUCCESS)
+			if (connected[i] || (found & (1u << i)))
 			{
-				connected[i] = true;
+				connected[i] = XInputGetState(i, &controllers[i]) == ERROR_SUCCESS;
 			}
-			else
+			if (!connected[i])
 			{
-				connected[i] = false;
+				empty |= 1u << i;
 			}
 		}
+		empty_slots.store(empty, std::memory_order_relaxed);
 	}
 
 	int GetMaxControllerCount()

@@ -367,12 +367,13 @@ namespace wi::jobsystem
 #ifdef _WIN32
 				// Do Windows-specific thread setup:
 
-				// Put each thread on to dedicated core.
+				// Prefer a dedicated core, but let the scheduler move the thread when that core is busy. With a hard
+				//	affinity mask, a job that a frame waited for could not run while another program (a screen capture,
+				//	the compositor) or a thread of equal priority held its core, even with other cores free: up to 17 ms.
 				if (core >= 0 && core < sizeof(DWORD_PTR) * 8)
 				{
-					DWORD_PTR affinityMask = DWORD_PTR(1) << core;
-					DWORD_PTR affinity_result = SetThreadAffinityMask(handle, affinityMask);
-					assert(affinity_result > 0);
+					DWORD ideal_result = SetThreadIdealProcessor(handle, DWORD(core));
+					assert(ideal_result != DWORD(-1));
 				}
 
 				if (priority == Priority::High)
