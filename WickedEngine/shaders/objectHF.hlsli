@@ -1678,6 +1678,21 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	surface.facenormal = surface.N;
 #endif // OBJECTSHADER_USE_NORMAL
 
+#if !defined(PREPASS) && !defined(DEPTHONLY) && defined(OBJECTSHADER_USE_UVSETS)
+	// The leaf cards are lit with the normal of the outside of the crown, not with that of their plane. Their plane, turned
+	//	towards the viewer, decides on which side a light is mirrored (BRDF_GetSpecular). The derivatives are taken where
+	//	all lanes of a quad agree (the material is the same for the whole draw), a card is flat:
+	[branch]
+	if (material.IsThinSurface())
+	{
+		const float3 sheet = cross(ddx_coarse(surface.P), ddy_coarse(surface.P));
+		if (IsLeafCard(edge_encoded) && dot(sheet, sheet) > 1e-20)
+		{
+			surface.sheet_normal = (half3)(normalize(sheet) * (dot(sheet, surface.V) < 0 ? -1 : 1));
+		}
+	}
+#endif // !PREPASS && !DEPTHONLY && OBJECTSHADER_USE_UVSETS
+
 #ifdef OBJECTSHADER_USE_COMMON
 	surface.occlusion = input.ao_wet.x;
 #endif // OBJECTSHADER_USE_COMMON

@@ -188,6 +188,16 @@ half3 BRDF_GetSpecular(in Surface surface, in SurfaceToLight surface_to_light)
 	specular += D * Vis * surface.clearcoat.F;
 #endif // CLEARCOAT
 
+	// A thin sheet with a bent shading normal (VoxelSandbox leaf cards, lit as the outside of the crown) mirrors a light only
+	//	on the side of its plane that the light falls on, from the other side the light only shines through it (the diffuse
+	//	term). Seen from behind, its flipped shading normal faced the sun and away from the viewer: against the light the
+	//	clamped NdotV and the grazing Fresnel lit whole cards almost white. Cards seen edge on fade out too.
+	[branch]
+	if (any(surface.sheet_normal))
+	{
+		specular *= saturate(dot(surface.sheet_normal, surface_to_light.L) * 4) * saturate(dot(surface.sheet_normal, surface.V) * 4);
+	}
+
 	return specular * surface_to_light.NdotL;
 }
 half3 BRDF_GetDiffuse(in Surface surface, in SurfaceToLight surface_to_light)

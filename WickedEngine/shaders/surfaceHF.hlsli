@@ -87,6 +87,7 @@ struct Surface
 	half4 sss_inv;			// 1 / (1 + sss)
 	uint layerMask;			// the engine-side layer mask
 	half3 facenormal;		// surface normal without normal map
+	half3 sheet_normal;		// thin sheets with a bent shading normal (VoxelSandbox leaf cards): the normal of their plane, towards the viewer; 0 for all others
 	uint uid_validate;
 	float hit_depth;
 	half3 gi;
@@ -146,6 +147,7 @@ struct Surface
 		sss_inv = 1;
 		layerMask = ~0;
 		facenormal = 0;
+		sheet_normal = 0;
 		gi = 0;
 		bumpColor = 0;
 		ssgi = 0;
