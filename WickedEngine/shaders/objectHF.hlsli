@@ -697,6 +697,28 @@ inline bool IsFlowing(float2 flow)
 {
 	return dot(flow, flow) > 1e-8;
 }
+
+// The gusts of the wind field (windCS.hlsl: gust_noise), the same pattern that bends the plants, 0 to 1. uv: in the tiles
+//	of the wind field, cells: per tile, a power of two
+inline half WaterGustNoise(float2 uv, uint cells)
+{
+	const float2 p = frac(uv) * cells;
+	const uint2 cell = uint2(p);
+	float2 t = frac(p);
+	t = t * t * (3.0 - 2.0 * t);
+	const uint mask = cells - 1u;
+	const uint2 corners[4] = { cell, (cell + uint2(1, 0)) & mask, (cell + uint2(0, 1)) & mask, (cell + 1u) & mask };
+	float values[4];
+	[unroll]
+	for (int i = 0; i < 4; ++i)
+	{
+		uint seed = corners[i].x + corners[i].y * 57u;
+		seed = (seed ^ 61u) ^ (seed >> 16u);
+		seed *= 0x27d4eb2du;
+		values[i] = float((seed ^ (seed >> 15u)) & 65535u) / 65535.0;
+	}
+	return (half)lerp(lerp(values[0], values[1], t.x), lerp(values[2], values[3], t.x), t.y);
+}
 inline LiquidFlow GetLiquidFlow(float2 uv, float2 flow)
 {
 	const float cycle = 1.6; // seconds until a layer starts again
@@ -2682,12 +2704,27 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	half4 color = surface.baseColor;
 
 #ifdef WATER
+	// Seen from the air a back face of the water lies behind a front face of it (the far side of a waterfall, of a column
+	//	of water): the refraction of the front face already shows what is behind, and the back face, taken for a surface
+	//	seen from under the water, filled the whole way from the eye with the color of the water. Which of the two was drawn
+	//	last depended on the direction. VoxelSandbox: material.userdata.x is 1 while the camera is under water.
+	[branch]
+	if (!is_frontface && material.userdata.x == 0)
+	{
+		discard;
+	}
 	// The film of water on a salt flat (VoxelSandbox: LIQUID_MIRROR_TINT, no red in the vertex color): it lies still,
-	//	mirrors far more than open water and the wet salt below it is darker, so the sky and the land stand in it
+	//	mirrors far more than open water and the wet salt below it is darker, so the sky and the land stand in it.
+	//	input.color is the base color times the vertex color, so the red is compared with the base color (the water
+	//	itself has almost no red, against the bare value every water was such a mirror):
 	half water_mirror = 0;
 #ifdef OBJECTSHADER_USE_COLOR
-	water_mirror = (half)saturate(1 - input.color.r * 2);
-	color.r = lerp(color.r, material.GetBaseColor().r, water_mirror);
+	[branch]
+	if (material.IsUsingVertexColors())
+	{
+		water_mirror = (half)saturate(1 - input.color.r / max(material.GetBaseColor().r, 0.001) * 2);
+		color.r = lerp(color.r, material.GetBaseColor().r, water_mirror);
+	}
 #endif // OBJECTSHADER_USE_COLOR
 	//NORMALMAP
 	half2 bumpColor0 = 0;
@@ -2695,12 +2732,33 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	half2 bumpColor2 = 0;
 	const float water_cam_dist = distance(surface.P, camera.position);
 	const float water_wave_fade = saturate(1.0 - (water_cam_dist - 18.0) / 90.0);
-	const float water_normal_strength = material.GetNormalMapStrength() * lerp(0.22, 1.0, water_wave_fade) * lerp(1.0, 0.06, water_mirror);
-	float2 water_wave_xy = surface.P.xz * 0.25;
-	// Ice: the thin edge grows in patches, flowing water and the sides of the water stay free
+	// How rough the water is (VoxelSandbox), the factor of its wave slopes: the wind of the weather (wind.direction, 0.14
+	//	long in clear weather, 0.48 in a storm) roughens open water in the gusts that bend the plants (windCS.hlsl), which
+	//	run over it with the wind field, and in smaller cat's paws within them. Water without the open sky above it lies
+	//	nearly still (input.atl.x: how much of the rain reaches it, 0 in caves), so does the film of a salt flat
+	//	(water_mirror). Flowing water is rough by its speed (below)
+	const ShaderWind water_wind = GetWeather().wind;
+	const half water_breeze = (half)saturate((length(water_wind.direction.xz) - 0.06) / 0.42);
+	const half water_open = (half)smoothstep(0.05, 0.6, input.atl.x);
+	// The sides of the water (input.nor: the face, not the waves) get no rain, input.atl.x is 0 there. Where water stands
+	//	against the air at a side it pours over an edge (the steps of a river, the curtain of a fall), so a side without a
+	//	flow of its own slides down (its uv: v points down):
+	const bool water_side = abs(input.nor.y) < 0.5;
+	const float2 water_flow = water_side && !IsFlowing(edge_encoded) ? float2(0, 0.16) : edge_encoded;
+	const bool water_runs = material.IsVertexFlow() && IsFlowing(water_flow);
+	// Still water away from the sky (a lake in a cave) lies like a dark mirror too, a little less than a salt flat; a brook
+	//	that runs through the cave stays alive:
+	water_mirror = max(water_mirror, (half)((1 - water_open) * (water_runs ? 0 : 0.85)));
+	const float2 water_gust_uv = surface.P.xz * (WIND_FIELD_SCALE * max(0.01, water_wind.wavesize)) - water_wind.gust_offset;
+	const half water_gust = smoothstep(0.2h, 0.8h, lerp(lerp(WaterGustNoise(water_gust_uv, 4), WaterGustNoise(water_gust_uv + 0.41, 8), 0.24h),
+		WaterGustNoise(water_gust_uv + 0.73, 16), 0.35h));
+	half water_chop = lerp(0.3h, 0.85h + water_breeze * (1.0h + 3.4h * water_gust), water_open);
+	half water_flow_speed = 0; // 0 to 1, how fast flowing water runs
+	// Ice: the thin edge grows in patches, flowing water and the sides of the water stay free (VoxelSandbox: a river that
+	//	runs slowly freezes too, LIQUID_ICE_FLOW, a faster one stays open)
 	half ice = 0;
 	[branch]
-	if (GetWeather().snow_line_range > 0 && input.atl.x > 0.5 && !(material.IsVertexFlow() && IsFlowing(edge_encoded)))
+	if (GetWeather().snow_line_range > 0 && input.atl.x > 0.5 && !(material.IsVertexFlow() && dot(edge_encoded, edge_encoded) > 0.1 * 0.1))
 	{
 		const float ice_amount = IceAmount(surface.P.y - 0.03, input.atl);
 		const float ice_edge = noise_gradient_3D(float3(surface.P.x, 0, surface.P.z) * 0.23) * 0.35 + noise_gradient_3D(float3(surface.P.x, 7, surface.P.z) * 1.1) * 0.2;
@@ -2715,27 +2773,53 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	{
 		Texture2D<half4> texture_normalmap = bindless_textures_half4[descriptor_index(material.textures[NORMALMAP].texture_descriptor)];
 		const float2 UV_normalMap = material.textures[NORMALMAP].GetUVSet() == 0 ? uvsets.xy : uvsets.zw;
-		water_wave_xy = UV_normalMap;
-		// Two scrolling octaves (broad swells + counter-moving rotated capillary ripples), NormalGL green negated for TBN:
-		const float2 uv0 = UV_normalMap - material.texMulAdd.ww;
-		const float2 raw_uv1 = UV_normalMap * 2.13 + float2(material.texMulAdd.z * 1.35, -material.texMulAdd.w * 1.15);
+		// The uv of the mesh without the drift of the waves with the wind (texMulAdd.zw, VoxelSandbox ChunkRenderer::Update):
+		const float2 water_uv = UV_normalMap - material.texMulAdd.zw;
+		// Two octaves that run with the wind, the turned capillary ripples faster than the broad swells, NormalGL green
+		//	negated for TBN (the drift wraps at 25, where both repeat):
+		const float2 uv0 = UV_normalMap;
+		const float2 raw_uv1 = water_uv * 2.13 + material.texMulAdd.zw * 3.2;
 		const float2 uv1 = float2(raw_uv1.x * 0.80 - raw_uv1.y * 0.60, raw_uv1.x * 0.60 + raw_uv1.y * 0.80);
 		[branch]
-		if (material.IsVertexFlow() && IsFlowing(edge_encoded))
+		if (water_runs)
 		{
 			// Flowing water: the swells run along the flow, the ripples follow faster and grow with the speed
-			const LiquidFlow swell = GetLiquidFlow(UV_normalMap, edge_encoded);
-			const LiquidFlow ripple = GetLiquidFlow(UV_normalMap * 2.13, edge_encoded * 2.6);
-			const half speed = (half)saturate(length(edge_encoded) * 4);
+			const LiquidFlow swell = GetLiquidFlow(water_uv, water_flow);
+			const LiquidFlow ripple = GetLiquidFlow(water_uv * 2.13, water_flow * 2.6);
+			const half speed = (half)saturate(length(water_flow) * 4);
+			water_flow_speed = speed;
 			bumpColor0 = (2 * (texture_normalmap.Sample(sampler_objectshader, swell.uv0).rg * swell.weight0 +
 				texture_normalmap.Sample(sampler_objectshader, swell.uv1).rg * (1 - swell.weight0)) - 1) * half2(1, -1);
 			bumpColor1 = (2 * (texture_normalmap.Sample(sampler_objectshader, ripple.uv0).rg * ripple.weight0 +
 				texture_normalmap.Sample(sampler_objectshader, ripple.uv1).rg * (1 - ripple.weight0)) - 1) * half2(1, -1) * (0.65h + 0.6h * speed);
+			// Faster water breaks into small riffles that run ahead of the ripples, a third layer turned against them
+			//	(VoxelSandbox):
+			[branch]
+			if (speed > 0.1)
+			{
+				const float2 riffle_uv = water_uv * 4.7;
+				const float2 riffle_flow = water_flow * (4.7 * 1.25);
+				const LiquidFlow riffle = GetLiquidFlow(float2(riffle_uv.x * 0.6 + riffle_uv.y * 0.8, riffle_uv.y * 0.6 - riffle_uv.x * 0.8),
+					float2(riffle_flow.x * 0.6 + riffle_flow.y * 0.8, riffle_flow.y * 0.6 - riffle_flow.x * 0.8));
+				bumpColor1 += (2 * (texture_normalmap.Sample(sampler_objectshader, riffle.uv0).rg * riffle.weight0 +
+					texture_normalmap.Sample(sampler_objectshader, riffle.uv1).rg * (1 - riffle.weight0)) - 1) * half2(1, -1) * (0.8h * smoothstep(0.1h, 0.6h, speed));
+			}
+			// A brook is rough by its speed, a river that runs fast more than a slow one, and the wind roughens it a bit too:
+			water_chop = 1.3h + 2.2h * speed + 0.6h * water_breeze * water_open * water_gust;
 		}
 		else
 		{
 			bumpColor0 = (2 * texture_normalmap.Sample(sampler_objectshader, uv0).rg - 1) * half2(1, -1);
 			bumpColor1 = (2 * texture_normalmap.Sample(sampler_objectshader, uv1).rg - 1) * half2(1, -1) * 0.65h;
+			// In the wind fine chop runs over it, faster still, turned the other way (VoxelSandbox):
+			const half chop_weight = (half)saturate((water_chop - 1.2) * 0.6);
+			[branch]
+			if (chop_weight > 0)
+			{
+				const float2 raw_uv2 = water_uv * 5.3 + material.texMulAdd.zw * 8.0;
+				const float2 uv2 = float2(raw_uv2.x * 0.6 + raw_uv2.y * 0.8, raw_uv2.y * 0.6 - raw_uv2.x * 0.8);
+				bumpColor1 += (2 * texture_normalmap.Sample(sampler_objectshader, uv2).rg - 1) * half2(1, -1) * (0.7h * chop_weight);
+			}
 		}
 	}
 	[branch]
@@ -2743,9 +2827,17 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	{
 		bumpColor2 = bindless_textures_half4[descriptor_index(camera.texture_waterriples_index)].SampleLevel(sampler_linear_clamp, ScreenCoord, 0).rg;
 	}
-	surface.bumpColor = half3((bumpColor0 + bumpColor1 + bumpColor2) * (1 - ice), 1) * material.GetRefraction();
+	// The film of a salt flat stays still in any wind; far away the waves fade (the normal map would only flicker), but
+	//	less where the water is rough:
+	water_chop = min(lerp(water_chop, 1.0h, water_mirror), 4.0h);
+	const half water_rough = (half)saturate((water_chop - 1) * 0.5);
+	const float water_normal_strength = material.GetNormalMapStrength() * lerp(lerp(0.22, 0.6, water_rough), 1.0, water_wave_fade) * lerp(1.0, 0.06, water_mirror);
+	const half2 water_waves = (bumpColor0 + bumpColor1) * water_chop;
+	surface.bumpColor = half3((water_waves + bumpColor2) * (1 - ice), 1) * material.GetRefraction();
 	surface.N = normalize(lerp(surface.N, mul(normalize(surface.bumpColor), TBN), water_normal_strength));
-	surface.bumpColor.rg *= water_normal_strength;
+	// The waves shift what is seen through the water and in it: steeper waves only a little more, with the full chop the
+	//	ground of a shallow pond was smeared into pale blots (VoxelSandbox)
+	surface.bumpColor.rg *= water_normal_strength * (1 + 0.25 * max(water_chop - 1, 0)) / max(water_chop, 1.0h);
 	half ice_opacity = 0;
 	const float2 ice_dx = ddx_coarse(surface.P.xz);
 	const float2 ice_dy = ddy_coarse(surface.P.xz);
@@ -2801,6 +2893,8 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 		surface.f0 = lerp(surface.f0, lerp(0.045, 0.02, drift), ice);
 		surface.N = ice_edge_face ? surface.N : normalize(surface.N + float3(ice_medium, 0, ice_large) * 0.02 * ice * (is_frontface ? 1 : -1));
 	}
+	// Rough water spreads the glints of the sun and the lights (VoxelSandbox):
+	surface.roughness += 0.1h * water_rough * (1 - ice);
 	surface.f0 = lerp(surface.f0, 0.5, water_mirror * (1 - ice));
 	surface.roughness = lerp(surface.roughness, 0.004, water_mirror * (1 - ice));
 	// Recompute Fresnel and reflection vectors from the perturbed wave normal:
@@ -2818,7 +2912,11 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 		//REFLECTION
 		float4 reflectionUV = mul(camera.reflection_view_projection, float4(surface.P, 1));
 		reflectionUV.xy /= max(abs(reflectionUV.w), 1e-4) * (reflectionUV.w < 0 ? -1.0 : 1.0);
-		reflectionUV.xy = clamp(clipspace_to_uv(reflectionUV.xy) + surface.bumpColor.rg, 0.001, 0.999);
+		// Rough water draws the reflection out into streaks toward the viewer: the waves tilt it most along the view
+		//	(VoxelSandbox)
+		const float2 water_view_xz = -surface.V.xz / max(length(surface.V.xz), 1e-4);
+		const float water_streak = dot(surface.N.xz, water_view_xz) * 0.06 * water_rough * (1 - ice);
+		reflectionUV.xy = clamp(clipspace_to_uv(reflectionUV.xy) + surface.bumpColor.rg * (1 + 0.8 * water_rough) + float2(0, water_streak), 0.001, 0.999);
 		half3 reflectiveColor = bindless_textures_half4[descriptor_index(camera.texture_reflection_index)].SampleLevel(sampler_linear_mirror, reflectionUV.xy, 0).rgb;
 		[branch]
 		if (camera.texture_reflection_depth_index >= 0)
@@ -3142,7 +3240,10 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	if (camera.texture_refraction_index >= 0)
 	{
 		// Water refraction and Beer-Lambert optical absorption using outward surface plane and true path length:
-		const float3 water_out_normal = is_frontface ? surface.facenormal : -surface.facenormal;
+		// The plane of the face from the normal of the vertices (VoxelSandbox): the corners of a sloping surface of water need
+		//	not lie in a plane, the two triangles of a quad then had different planes and one of them looked deep and dark
+		const float3 water_face_normal = normalize(input.nor);
+		const float3 water_out_normal = is_frontface ? water_face_normal : -water_face_normal;
 		const float4 water_plane = valid_planar_reflection ? camera.reflection_plane : float4(water_out_normal, -dot(surface.P, water_out_normal));
 		const bool camera_in_water = dot(float4(camera.position, 1), water_plane) < 0;
 		Texture2D<half4> texture_refraction = bindless_textures_half4[descriptor_index(camera.texture_refraction_index)];
@@ -3185,7 +3286,18 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 		water_depth = max(0.0, max(water_depth, water_depth_sample));
 
 		const float raw_ray_depth = camera_in_water ? water_cam_dist : (refraction_depth > 0.0 ? distance(refraction_position, surface.P) : 48.0);
-		const float ray_depth = max(water_depth, min(raw_ray_depth, 48.0));
+		float ray_depth = max(water_depth, min(raw_ray_depth, 48.0));
+		// A side of the water (a fall, the curtain at a step, a column from an island) is a sheet of a block or two with air
+		//	behind it, not water all the way to the ground behind (VoxelSandbox):
+		if (water_side && !camera_in_water)
+		{
+			ray_depth = min(ray_depth, 0.8);
+		}
+		// and water that runs is shallow: a brook, the steps and the curtain of a fall, a river of a few blocks
+		else if (water_runs && !camera_in_water)
+		{
+			ray_depth = min(ray_depth, 2.5);
+		}
 
 		float waterfog = saturate(exp(-ray_depth * color.a));
 		float3 transmittance = saturate(exp(-ray_depth * surface.extinction * color.a));
@@ -3209,11 +3321,43 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 			lighting.indirect.specular *= water_edge_fade;
 			surface.F *= water_edge_fade;
 
-			const float foam_band = smoothstep(0.22, 0.015, shore_depth) * smoothstep(0.0, 0.025, shore_depth);
-			const float foam_noise = 0.5 + 0.5 * sin(water_wave_xy.x * 18.0 + GetTime() * 1.9 + sin(water_wave_xy.y * 14.0 - GetTime() * 1.3));
-			const half water_shore_foam = (half)(foam_band * smoothstep(0.32, 0.92, foam_noise) * 0.42) * (1 - ice);
+			// Foam on the shore only where waves run in, with the wind or the current: almost none on calm water, none on
+			//	the film of a salt flat. It lies in loose lacy patches that come and go (noise that changes with the time),
+			//	its edge reaches out and back with them, not in rows of waves (VoxelSandbox):
+			const half foam_strength = (half)saturate(water_rough * 1.4 + water_flow_speed * 0.8) * (1 - water_mirror) * (1 - ice);
+			half water_shore_foam = 0;
+			[branch]
+			if (foam_strength > 0.02 && shore_depth < 0.45)
+			{
+				const float foam_time = GetTime();
+				const float foam_large = noise_gradient_3D(float3(surface.P.x * 1.6, foam_time * 0.22, surface.P.z * 1.6));
+				const float foam_fine = noise_gradient_3D(float3(surface.P.x * 6.5, foam_time * 0.55 + 17.0, surface.P.z * 6.5));
+				const float foam_reach = (0.05 + 0.3 * foam_strength) * (0.65 + 0.5 * foam_large); // meters of depth
+				const float foam_band = smoothstep(foam_reach, 0.01, shore_depth) * smoothstep(0.0, 0.02, shore_depth);
+				const float foam_lace = smoothstep(-0.2, 0.4, foam_fine + 0.5 * foam_large);
+				water_shore_foam = (half)(foam_band * foam_lace * (0.25 + 0.45 * foam_strength)) * foam_strength;
+			}
 			surface.albedo = lerp(surface.albedo, half3(0.84h, 0.90h, 0.92h), water_shore_foam);
 			surface.refraction.a *= (1.0h - water_shore_foam);
+			// Whitecaps where strong gusts blow over open water, on the steep fronts of the waves (VoxelSandbox):
+			const float2 water_wind_dir = water_wind.direction.xz / max(length(water_wind.direction.xz), 1e-4);
+			const half whitecap = (half)(saturate((water_breeze - 0.45) * 2.5) * water_gust * water_open * (1 - water_mirror) *
+				smoothstep(1.2, 2.2, abs(dot((float2)water_waves, water_wind_dir))) * 0.65) * (1 - ice);
+			// and white water where a brook or a river runs fast:
+			const half white_water = (half)(smoothstep(0.55, 1.0, water_flow_speed) * smoothstep(1.6, 3.0, length((float2)water_waves)) * 0.55) * (1 - ice);
+			// and falling water is white with air, in streaks that run down with it (VoxelSandbox):
+			half falling_white = 0;
+			[branch]
+			if (water_side && water_flow_speed > 0.3)
+			{
+				const float fall_across = surface.P.x + surface.P.z, fall_time = GetTime();
+				const float streak = noise_gradient_3D(float3(fall_across * 5.0, surface.P.y * 0.9 + fall_time * 2.2, 3.1));
+				const float churn = noise_gradient_3D(float3(fall_across * 2.1, surface.P.y * 2.4 + fall_time * 3.0, 9.7));
+				falling_white = (half)(smoothstep(0.3, 0.9, water_flow_speed) * saturate(0.45 + 0.9 * streak + 0.5 * churn) * 0.8) * (1 - ice);
+			}
+			const half water_foam = max(max(whitecap, white_water), falling_white);
+			surface.albedo = lerp(surface.albedo, half3(0.80h, 0.85h, 0.87h), water_foam);
+			surface.refraction.a *= (1.0h - water_foam);
 		}
 		surface.refraction.a *= 1 - ice_opacity;
 		color.a = 1;

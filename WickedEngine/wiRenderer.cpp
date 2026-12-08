@@ -3752,6 +3752,19 @@ void UpdateVisibility(Visibility& vis)
 
 	if (vis.flags & Visibility::ALLOW_OBJECTS)
 	{
+		// The camera of the planar reflections cuts away everything on the far side of its clip plane (the water surface),
+		//	in the pixel shaders. An object that is entirely there is left out here: the land below the water (its bed,
+		//	the valleys lower than a lake, the caves) was all drawn into the reflection and cut away there, the frustum of
+		//	the mirrored camera holds it.
+		const XMFLOAT4 clip_plane = vis.camera->clipPlane;
+		const bool has_clip_plane = clip_plane.x != 0 || clip_plane.y != 0 || clip_plane.z != 0;
+		const auto behind_clip_plane = [&](const AABB& aabb) {
+			const float x = clip_plane.x > 0 ? aabb._max.x : aabb._min.x;
+			const float y = clip_plane.y > 0 ? aabb._max.y : aabb._min.y;
+			const float z = clip_plane.z > 0 ? aabb._max.z : aabb._min.z;
+			return clip_plane.x * x + clip_plane.y * y + clip_plane.z * z + clip_plane.w < 0;
+		};
+
 		// Cull objects:
 		const uint32_t object_loop = (uint32_t)std::min(vis.scene->aabb_objects.size(), vis.scene->objects.GetCount());
 		vis.visibleObjects.resize(object_loop);
@@ -3780,7 +3793,7 @@ void UpdateVisibility(Visibility& vis)
 				}
 			}
 
-			if ((aabb.layerMask & vis.layerMask) && vis.frustum.CheckBoxFast(aabb))
+			if ((aabb.layerMask & vis.layerMask) && vis.frustum.CheckBoxFast(aabb) && !(has_clip_plane && behind_clip_plane(aabb)))
 			{
 				const ObjectComponent& object = vis.scene->objects[args.jobIndex];
 				bool occluded = false;
