@@ -194,6 +194,9 @@ namespace wi::input
 	};
 	wi::vector<Controller> controllers;
 	std::atomic_bool initialized{ false };
+	std::atomic_bool keyboard_mouse_blocked{ false };
+	void SetKeyboardMouseBlocked(bool value) { keyboard_mouse_blocked.store(value); }
+	bool IsKeyboardMouseBlocked() { return keyboard_mouse_blocked.load(); }
 
 	void Initialize()
 	{
@@ -671,6 +674,10 @@ namespace wi::input
 		}
 		else if (playerindex == 0) // keyboard or mouse
 		{
+			if (keyboard_mouse_blocked.load())
+			{
+				return false;
+			}
 			if (button == MOUSE_SCROLL_AS_BUTTON_UP)
 			{
 				return mouse.delta_wheel > 0.1f;
@@ -1191,7 +1198,7 @@ namespace wi::input
 	}
 	XMFLOAT4 GetPointer()
 	{
-		return XMFLOAT4(mouse.position.x, mouse.position.y, mouse.delta_wheel, mouse.pressure);
+		return XMFLOAT4(mouse.position.x, mouse.position.y, keyboard_mouse_blocked.load() ? 0.0f : mouse.delta_wheel, mouse.pressure);
 	}
 	void SetPointer(const XMFLOAT4& props)
 	{

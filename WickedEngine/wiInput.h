@@ -215,6 +215,11 @@ namespace wi::input
 	// send various feedback to the controller
 	void SetControllerFeedback(const ControllerFeedback& data, int playerindex = 0);
 
+	// While blocked (an in-game text field such as a chat has the keyboard), the keyboard and the mouse buttons and wheel
+	//	report nothing to Down/Press/Hold/Release and GetPointer().z; gamepads, the pointer position and the mouse state stay
+	void SetKeyboardMouseBlocked(bool value);
+	bool IsKeyboardMouseBlocked();
+
 	// returns BUTTON_NONE if currently nothing is pressed, or the first pressed button otherwise
 	BUTTON WhatIsPressed(int playerindex = 0);
 
