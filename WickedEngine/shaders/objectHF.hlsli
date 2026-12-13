@@ -370,11 +370,33 @@ struct VertexSurface
 
 #ifndef DISABLE_WIND
 		[branch]
-		if (material.IsUsingWind())
+		if (material.IsBladeBend())
+		{
+			// VoxelSandbox: turned about the root of the tuft (blade_bend()), the root in the second uv set:
+			const float3 root = mul(inst.transformRaw.GetMatrix(), float4(uvsets.z, 0, uvsets.w, 1)).xyz;
+			BladeBend bend = blade_bend(root, false);
+			position.xyz = bend.turn_point(position.xyz, pos_wind.w);
+			normal = bend.turn(normal, pos_wind.w);
+			tangent.xyz = bend.turn(tangent.xyz, pos_wind.w);
+			position.xyz += sample_wind(position.xyz, BLADE_FLUTTER * pos_wind.w * pos_wind.w);
+		}
+		else if (material.IsUsingWind())
 		{
 			position.xyz += sample_wind(position.xyz, pos_wind.w);
 		}
 #endif // DISABLE_WIND
+
+		// VoxelSandbox: the blocky meadow hands over between its plants and its cards (blocky_card_hidden()):
+		[branch]
+		if (material.userdata.y == BLOCKY_CARD_MARK && material.userdata.w != 0 && !material.IsOreOverlay())
+		{
+			const float3 root = material.IsBladeBend() ? mul(inst.transformRaw.GetMatrix(), float4(0, 0, 0, 1)).xyz :
+				mul(inst.transformRaw.GetMatrix(), float4(uvsets.z * BLOCKY_CARD_ROOT_SCALE, 0, uvsets.w * BLOCKY_CARD_ROOT_SCALE, 1)).xyz;
+			if (blocky_card_hidden(material.userdata, root))
+			{
+				position.xyz = root;
+			}
+		}
 	}
 };
 

@@ -103,6 +103,7 @@ enum SHADERMATERIAL_OPTIONS
 	SHADERMATERIAL_OPTION_BIT_VERTEX_FLOW = 1 << 20,
 	SHADERMATERIAL_OPTION_BIT_WORLD_COLOR_NOISE = 1 << 21,
 	SHADERMATERIAL_OPTION_BIT_GLOW_PULSE = 1 << 22,
+	SHADERMATERIAL_OPTION_BIT_BLADE_BEND = 1 << 23, // (the last bit below the stencil ref)
 };
 
 #ifndef __cplusplus
@@ -517,6 +518,7 @@ struct alignas(32) ShaderMaterial
 	inline bool IsVertexFlow() { return GetOptions() & SHADERMATERIAL_OPTION_BIT_VERTEX_FLOW; }
 	inline bool IsWorldColorNoise() { return GetOptions() & SHADERMATERIAL_OPTION_BIT_WORLD_COLOR_NOISE; }
 	inline bool IsGlowPulse() { return GetOptions() & SHADERMATERIAL_OPTION_BIT_GLOW_PULSE; }
+	inline bool IsBladeBend() { return GetOptions() & SHADERMATERIAL_OPTION_BIT_BLADE_BEND; }
 	inline bool IsCastingShadow() { return GetOptions() & SHADERMATERIAL_OPTION_BIT_CAST_SHADOW; }
 	inline bool IsTransparent() { return GetOptions() & SHADERMATERIAL_OPTION_BIT_TRANSPARENT; }
 	inline bool IsAdditive() { return GetOptions() & SHADERMATERIAL_OPTION_BIT_ADDITIVE; }

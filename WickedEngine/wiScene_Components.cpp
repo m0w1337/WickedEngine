@@ -393,6 +393,10 @@ namespace wi::scene
 		{
 			material.options_stencilref |= SHADERMATERIAL_OPTION_BIT_GLOW_PULSE;
 		}
+		if (IsBladeBend())
+		{
+			material.options_stencilref |= SHADERMATERIAL_OPTION_BIT_BLADE_BEND;
+		}
 		if (IsWorldColorNoise())
 		{
 			material.options_stencilref |= SHADERMATERIAL_OPTION_BIT_WORLD_COLOR_NOISE;

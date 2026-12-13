@@ -148,6 +148,7 @@ namespace wi::scene
 			VERTEX_FLOW = 1 << 26, // the second uv set is a flow direction, see SetVertexFlow()
 			WORLD_COLOR_NOISE = 1 << 27, // slow variation of the base color over the world position, see SetWorldColorNoise()
 			GLOW_PULSE = 1 << 28, // the emissive map glows in slow waves, see SetGlowPulse()
+			BLADE_BEND = 1 << 29, // the wind bends the plants about the roots of their tufts, see SetBladeBend()
 		};
 		uint32_t _flags = CAST_SHADOW;
 
@@ -328,6 +329,12 @@ namespace wi::scene
 		//	world, and every point of the map has its own phase from the alpha of the map (glow worms, glowing glass)
 		constexpr void SetGlowPulse(bool value = true) { SetDirty(); set_flag(_flags, GLOW_PULSE, value); }
 		constexpr bool IsGlowPulse() const { return _flags & GLOW_PULSE; }
+		// The wind bends the plants of the mesh about the roots of their tufts instead of shifting their vertices (VoxelSandbox,
+		//	globals.hlsli blade_bend()): the second uv set holds the root of the tuft of each vertex (x and z in the space of
+		//	the mesh, at y = 0), the wind weight how high up the tuft the vertex lies (0 at the root, 1 at the top). Each tuft
+		//	leans a little on its own and bends with the gusts at its root, its blades in an arc, their normals turned with them.
+		constexpr void SetBladeBend(bool value = true) { SetDirty(); set_flag(_flags, BLADE_BEND, value); }
+		constexpr bool IsBladeBend() const { return _flags & BLADE_BEND; }
 		constexpr void SetOcclusionEnabled_Primary(bool value) { SetDirty(); set_flag(_flags, OCCLUSION_PRIMARY, value); }
 		constexpr void SetOcclusionEnabled_Secondary(bool value) { SetDirty(); set_flag(_flags, OCCLUSION_SECONDARY, value); }
 

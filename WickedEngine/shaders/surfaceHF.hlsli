@@ -346,6 +346,50 @@ struct Surface
 	float4 data2;
 	float3 pre;
 
+#ifdef SURFACE_LOAD_ENABLE_WIND
+	// VoxelSandbox: the bend of the plants that SetBladeBend() turns about the roots of their tufts, as the vertex shader
+	//	does it (objectHF.hlsli VertexSurface::create()): the root of a vertex lies in its second uv set
+	BladeBend bend0;
+	BladeBend bend1;
+	BladeBend bend2;
+	float3 blade_root(uint i, ShaderTransform transform)
+	{
+		Buffer<float4> buf = bindless_buffers_float4[MakeUniformResourceIndex(geometry.vb_uvs)];
+		const float2 root = lerp(geometry.uv_range_min, geometry.uv_range_max, buf[i].zw);
+		return mul(transform.GetMatrix(), float4(root.x, 0, root.y, 1)).xyz;
+	}
+	// Moves the corners of the triangle (in world space) with the wind, of this frame or the previous one
+	void wind_corners(inout float3 P0, inout float3 P1, inout float3 P2, bool previous)
+	{
+		[branch]
+		if (material.IsBladeBend())
+		{
+			BladeBend b0 = bend0;
+			BladeBend b1 = bend1;
+			BladeBend b2 = bend2;
+			if (previous)
+			{
+				b0 = blade_bend(blade_root(i0, inst.transformPrev), true);
+				b1 = blade_bend(blade_root(i1, inst.transformPrev), true);
+				b2 = blade_bend(blade_root(i2, inst.transformPrev), true);
+			}
+			P0 = b0.turn_point(P0, data0.w);
+			P1 = b1.turn_point(P1, data1.w);
+			P2 = b2.turn_point(P2, data2.w);
+			const float3 f = BLADE_FLUTTER * float3(data0.w * data0.w, data1.w * data1.w, data2.w * data2.w);
+			P0 += previous ? sample_wind_prev(P0, f.x) : sample_wind(P0, f.x);
+			P1 += previous ? sample_wind_prev(P1, f.y) : sample_wind(P1, f.y);
+			P2 += previous ? sample_wind_prev(P2, f.z) : sample_wind(P2, f.z);
+		}
+		else if (material.IsUsingWind())
+		{
+			P0 += previous ? sample_wind_prev(P0, data0.w) : sample_wind(P0, data0.w);
+			P1 += previous ? sample_wind_prev(P1, data1.w) : sample_wind(P1, data1.w);
+			P2 += previous ? sample_wind_prev(P2, data2.w) : sample_wind(P2, data2.w);
+		}
+	}
+#endif // SURFACE_LOAD_ENABLE_WIND
+
 	bool preload_internal(PrimitiveID prim)
 	{
 		if (prim.instanceIndex >= GetScene().instanceCount)
@@ -385,8 +429,19 @@ struct Surface
 		data1 = buf[i1];
 		data2 = buf[i2];
 
+#ifdef SURFACE_LOAD_ENABLE_WIND
+		[branch]
+		if (material.IsBladeBend())
+		{
+			bend0 = blade_bend(blade_root(i0, inst.transformRaw), false);
+			bend1 = blade_bend(blade_root(i1, inst.transformRaw), false);
+			bend2 = blade_bend(blade_root(i2, inst.transformRaw), false);
+		}
+#endif // SURFACE_LOAD_ENABLE_WIND
+
 		return true;
 	}
+
 	void load_internal(uint flatTileIndex = 0)
 	{
 		SamplerState sam = bindless_samplers[MakeUniformResourceIndex(material.sampler_descriptor)];
@@ -407,6 +462,15 @@ struct Surface
 			n0 = any(n0) ? normalize(n0) : 0;
 			n1 = any(n1) ? normalize(n1) : 0;
 			n2 = any(n2) ? normalize(n2) : 0;
+#ifdef SURFACE_LOAD_ENABLE_WIND
+			[branch]
+			if (material.IsBladeBend())
+			{
+				n0 = bend0.turn(n0, data0.w);
+				n1 = bend1.turn(n1, data1.w);
+				n2 = bend2.turn(n2, data2.w);
+			}
+#endif // SURFACE_LOAD_ENABLE_WIND
 			N = attribute_at_bary(n0, n1, n2, bary);
 		}
 		
@@ -483,6 +547,15 @@ struct Surface
 			t0.xyz = any(t0.xyz) ? normalize(t0.xyz) : 0;
 			t1.xyz = any(t1.xyz) ? normalize(t1.xyz) : 0;
 			t2.xyz = any(t2.xyz) ? normalize(t2.xyz) : 0;
+#ifdef SURFACE_LOAD_ENABLE_WIND
+			[branch]
+			if (material.IsBladeBend())
+			{
+				t0.xyz = bend0.turn(t0.xyz, data0.w);
+				t1.xyz = bend1.turn(t1.xyz, data1.w);
+				t2.xyz = bend2.turn(t2.xyz, data2.w);
+			}
+#endif // SURFACE_LOAD_ENABLE_WIND
 			T = attribute_at_bary(t0, t1, t2, bary);
 			T.w = T.w < 0 ? -1 : 1;
 			half3 bitangent = cross(T.xyz, Nunnormalized) * T.w;
@@ -1084,13 +1157,7 @@ struct Surface
 		pre1 = mul(inst.transformPrev.GetMatrix(), float4(pre1, 1)).xyz;
 		pre2 = mul(inst.transformPrev.GetMatrix(), float4(pre2, 1)).xyz;
 		
-		[branch]
-		if (material.IsUsingWind())
-		{
-			pre0 += sample_wind_prev(pre0, data0.w);
-			pre1 += sample_wind_prev(pre1, data1.w);
-			pre2 += sample_wind_prev(pre2, data2.w);
-		}
+		wind_corners(pre0, pre1, pre2, true);
 		pre = attribute_at_bary(pre0, pre1, pre2, bary);
 #else
 		// Simplified matrix transform is allowed without wind:
@@ -1158,13 +1225,7 @@ struct Surface
 		float3 P2 = mul(inst.transform.GetMatrix(), float4(p2, 1)).xyz;
 
 #ifdef SURFACE_LOAD_ENABLE_WIND
-		[branch]
-		if (material.IsUsingWind())
-		{
-			P0 += sample_wind(P0, data0.w);
-			P1 += sample_wind(P1, data1.w);
-			P2 += sample_wind(P2, data2.w);
-		}
+		wind_corners(P0, P1, P2, false);
 #endif // SURFACE_LOAD_ENABLE_WIND
 
 		bary = compute_barycentrics(rayOrigin, rayDirection, P0, P1, P2, hit_depth, is_backface);
@@ -1194,13 +1255,7 @@ struct Surface
 		float3 P2 = mul(inst.transform.GetMatrix(), float4(p2, 1)).xyz;
 
 #ifdef SURFACE_LOAD_ENABLE_WIND
-		[branch]
-		if (material.IsUsingWind())
-		{
-			P0 += sample_wind(P0, data0.w);
-			P1 += sample_wind(P1, data1.w);
-			P2 += sample_wind(P2, data2.w);
-		}
+		wind_corners(P0, P1, P2, false);
 #endif // SURFACE_LOAD_ENABLE_WIND
 
 		bary = compute_barycentrics(rayOrigin, rayDirection, P0, P1, P2, hit_depth, is_backface);

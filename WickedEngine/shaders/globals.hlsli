@@ -2318,6 +2318,88 @@ float3 sample_wind_prev(float3 position, float weight)
 	}
 }
 
+// VoxelSandbox: the wind bends the tufts of the blocky meadow about their roots (MaterialComponent::SetBladeBend()) instead
+//	of shifting their vertices: a vertex at the share t of the height of its tuft (the wind weight) is turned about the
+//	root by the angle of the tuft times t^1.4, so the blades bend in an arc, keep their length, and their normals turn with
+//	them (the light runs over the meadow in the gusts). Each tuft leans a little on its own and is stiffer or softer, from a
+//	hash of where its root stands; the gusts and the sway are those of the wind field at the root, as wind_displacement()
+//	reads them. A little of the shift is kept on top, it varies along the blades.
+static const float BLADE_BEND_GAIN = 2.1; // radians per meter of the shift of the wind field
+static const float BLADE_BEND_MAX = 1.25;
+static const float BLADE_FLUTTER = .1; // the share of the shift that is kept
+static const float BLADE_BEND_CALM = .45; // the share of the wind that bends the tufts between the gusts
+struct BladeBend
+{
+	float3 pivot;
+	float3 axis; // horizontal, across the direction of the bend
+	float angle;
+
+	float3 turn(float3 v, float t)
+	{
+		const float a = angle * pow(saturate(t), 1.4);
+		float s, c;
+		sincos(a, s, c);
+		return v * c + cross(axis, v) * s + axis * dot(axis, v) * (1 - c);
+	}
+	float3 turn_point(float3 P, float t)
+	{
+		return pivot + turn(P - pivot, t);
+	}
+};
+// VoxelSandbox: the blocky meadow near the camera is drawn as plants, from a few meters on as cards (ChunkRenderer::Update()
+//	in the game sets the user data of both materials): .xz the camera, .y BLOCKY_CARD_MARK, .w the distance, positive for the cards (hidden
+//	nearer), negative for the plants (hidden farther). Each plant changes at that distance plus a share of
+//	BLOCKY_CARD_BAND from a hash of its block (its root), so the change has no line; the plant and its cards look at the same
+//	root, the place of the instance. Hidden, all vertices go to the root: the triangles have no area.
+static const float BLOCKY_CARD_BAND = 3;
+static const uint BLOCKY_CARD_MARK = 0x424C4B43u; // (other materials have other user data, the ice its thickness in .w)
+static const float BLOCKY_CARD_ROOT_SCALE = 32; // the cards hold their root in the second uv set divided by this
+inline bool blocky_card_hidden(uint4 userdata, float3 root)
+{
+	const float limit = asfloat(userdata.w);
+	uint2 cell = uint2(int2(floor(root.xz * 2)));
+	uint h = cell.x * 0x8da6b343u ^ cell.y * 0xd8163841u;
+	h ^= h >> 16;
+	h *= 0x7feb352du;
+	h ^= h >> 15;
+	const float threshold = abs(limit) + BLOCKY_CARD_BAND * float(h & 65535u) / 65535.f;
+	const float distance = length(root.xz - asfloat(uint2(userdata.x, userdata.z)));
+	return limit > 0 ? distance < threshold : distance >= threshold;
+}
+
+BladeBend blade_bend(float3 pivot, bool previous)
+{
+	BladeBend bend;
+	bend.pivot = pivot;
+	uint2 cell = uint2(int2(floor(pivot.xz * 256)));
+	uint h = cell.x * 73856093u ^ cell.y * 19349663u;
+	h ^= h >> 13;
+	h *= 0x5bd1e995u;
+	h ^= h >> 15;
+	const float lean_turn = float(h & 1023u) / 1023.f * 6.2831853;
+	const float lean = .05 + .15 * float((h >> 10) & 1023u) / 1023.f;
+	const float stiffness = .7 + .6 * float(h >> 22) / 1023.f;
+	float2 s, c;
+	sincos(lean_turn, s.x, c.x);
+
+	const float2 uv = pivot.xz * (WIND_FIELD_SCALE * max(.01f, GetWeather().wind.wavesize));
+	const float2 gust = texture_wind.SampleLevel(sampler_linear_wrap, float3(uv.x, .25f, uv.y), 0).rg;
+	const float2 local_uv = uv * 8.f + pivot.y * float2(.035f, -.021f);
+	const float2 sway = texture_wind.SampleLevel(sampler_linear_wrap, float3(local_uv.x, .75f, local_uv.y), 0).rg;
+	const float3 direction = GetWeather().wind.direction;
+	const float2 across = float2(-direction.z, direction.x);
+	// Between the gusts the meadow stays bent by a share of the wind (BLADE_BEND_CALM), the gusts add the rest:
+	const float load = lerp(BLADE_BEND_CALM, 1.f, previous ? gust.g : gust.r);
+	const float2 shift = direction.xz * load + across * (previous ? sway.g : sway.r);
+
+	const float2 b = float2(c.x, s.x) * lean + shift * (BLADE_BEND_GAIN * stiffness);
+	const float a = length(b);
+	const float2 d = a > 1e-5 ? b / a : float2(1, 0);
+	bend.axis = float3(d.y, 0, -d.x); // turning up about it leans towards d
+	bend.angle = min(a, BLADE_BEND_MAX);
+	return bend;
+}
+
 
 static const float4 halton64[] = {
 	float4(0.5000000000f, 0.3333333333f, 0.2000000000f, 0.1428571429f),
