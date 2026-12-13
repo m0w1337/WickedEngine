@@ -2358,7 +2358,9 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 					f_comb = 0.70 * blk + 0.12 * hk_val + 0.10 * r2_val + 0.08 * r1_val;
 					df_comb = 0.70 * grad_blk + 0.12 * hk_d + 0.10 * dr2 + 0.08 * dr1;
 				}
-				const float facet_amp = is_coal ? 0.86 : 0.56;
+				//	(the other ores show the crystal faces of their own texture; a strong fracture relief here crumpled them
+				//	like paper in the sun)
+				const float facet_amp = is_coal ? 0.86 : 0.16;
 				facets = (1.0 - facet_amp) + facet_amp * f_comb;
 				grad_facets = facet_amp * df_comb;
 			}
@@ -2483,7 +2485,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 			{
 				// The relief of the host runs on through the ore (its beds, steps and fracture faces), less than the
 				//	mineral's own surface, which stands out clearly; coal stands proud of the rock and keeps little of it:
-				const half rock_carry = is_coal ? 0.25h : 0.40h;
+				const half rock_carry = is_coal ? 0.25h : 0.28h;
 				const half ore_nrm_scale = is_coal ? min((half)(nrm_str * 0.90), 1.40h) : min((half)(nrm_str * 0.95), 1.40h);
 				const half2 rock_nrm = surface.bumpColor.rg;
 				const half2 mineral_nrm = rock_nrm * rock_carry + ore_nrm_rg * ore_nrm_scale;
