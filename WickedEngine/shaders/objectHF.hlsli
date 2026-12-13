@@ -2223,7 +2223,14 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 			const float signed_ore = (ore_taper > 0.001)
 				? ((field + h_mod * ore_taper) - (1.0 - coverage * ore_taper))
 				: -1.0;
-			const float mask = smoothstep(0.0, 0.0075, signed_ore);
+			// The ore core, and around it single grains that thin out into the host rock, so a deposit grades into
+			//	its rock instead of ending in a cut edge:
+			const float ore_core = smoothstep(0.0, 0.010, signed_ore);
+			const float ore_halo = smoothstep(-0.055, 0.0, signed_ore) * (1.0 - ore_core);
+			const float grain_noise = OreNoise3D(P_pom * 55.0 + float3(ore_seed * 3.1, 7.3, ore_seed * 1.9)) * 0.5 + 0.5;
+			const float grain_cut = 0.80 - 0.26 * ore_halo;
+			const float ore_grain = (ore_halo > 0.02) ? smoothstep(grain_cut, grain_cut + 0.035, grain_noise) : 0.0;
+			const float mask = max(ore_core, ore_grain);
 
 			const float norm_span = 0.108;
 			const float u_crown = saturate(signed_ore / norm_span);
@@ -2294,6 +2301,16 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 #else
 			half3 ore_col = ore_col_raw * (0.90h + 0.20h * (half)uv_warp.x);
 #endif
+			// The shading baked into the host carries its structure (joints, bedding grooves, ledges, fracture faces):
+			//	the ore takes it over as the brightness of the host here against its mean over about half a meter.
+			if (material.textures[BASECOLORMAP].IsValid())
+			{
+				const half3 host_here = (half3)material.textures[BASECOLORMAP].Sample(sampler_objectshader, uvsets).rgb;
+				const half3 host_mean = (half3)material.textures[BASECOLORMAP].SampleLevel(sampler_objectshader, uvsets, 9).rgb;
+				const half3 luma = half3(0.2126h, 0.7152h, 0.0722h);
+				const float shade = (float)dot(host_here, luma) / max((float)dot(host_mean, luma), 0.004);
+				ore_col *= (half)clamp(pow(shade, 0.85), 0.30, 1.70);
+			}
 			const half2 ore_nrm_map = material.textures[CLEARCOATNORMALMAP].IsValid()
 				? material.textures[CLEARCOATNORMALMAP].Sample(sampler_objectshader, ore_uvsets).rg
 				: half2(0.5, 0.5);
@@ -2353,14 +2370,18 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 			}
 			if (nrm_str > 0)
 			{
-				const half rock_carry = is_coal ? 0.04h : 0.06h;
-				const half ore_nrm_scale = is_coal ? min((half)(nrm_str * 1.45), 2.35h) : min((half)(nrm_str * 1.25), 2.15h);
+				// The relief of the host runs on through the ore (its beds, steps and fracture faces); the mineral adds
+				//	its own finer grain on top:
+				const half rock_carry = 0.80h;
+				const half ore_nrm_scale = is_coal ? min((half)(nrm_str * 0.70), 1.10h) : min((half)(nrm_str * 0.60), 1.00h);
 				const half2 rock_nrm = surface.bumpColor.rg;
 				const half2 mineral_nrm = rock_nrm * rock_carry + ore_nrm_rg * ore_nrm_scale;
 				surface.bumpColor.rg = lerp(rock_nrm, mineral_nrm, (half)mask) + ore_macro_bump;
 				surface.bumpColor.b = 1.0h;
 			}
+			const half host_occlusion = surfaceMap.r;
 			surfaceMap = lerp(surfaceMap, ore_surf, (half)mask);
+			surfaceMap.r = lerp(host_occlusion, host_occlusion * ore_surf.r, (half)mask);
 			surface.occlusion *= (half)saturate(depth_ao);
 
 #ifdef OBJECTSHADER_USE_EMISSIVE
