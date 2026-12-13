@@ -2312,8 +2312,11 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 			// Screen-space derivatives of smooth macro crown + world pos (outside inner branches for uniform quad ops):
 			const float crown_dx = ddx_fine(crown);
 			const float crown_dy = ddy_fine(crown);
-			const float signed_dx = ddx_fine(signed_ore);
-			const float signed_dy = ddy_fine(signed_ore);
+			// (the furrow follows the field on the flat face: the field at the parallax-shifted point carries the rock's
+			//	fine height, and its screen derivatives broke the furrow into dots)
+			const float field_flat = (ore_taper > 0.001) ? EvalOreVeinField(surface.P, coverage, ore_scale, style_blend, ore_seed) * ore_taper : 0.0;
+			const float signed_dx = ddx(field_flat);
+			const float signed_dy = ddy(field_flat);
 			const float3 P_dx = ddx_fine(P_pom);
 			const float3 P_dy = ddy_fine(P_pom);
 
