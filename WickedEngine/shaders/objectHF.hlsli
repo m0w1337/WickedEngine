@@ -928,63 +928,67 @@ inline float OrePockets3D(float3 p, float blocky, float pres_min)
 
 // Continuous world-space 3D angular mineral-clast & bedded-pocket field for MaterialComponent::SetOreOverlay():
 //	unified coal-style compact cleaved inclusions across all non-gem ores, scaling cell occupancy & size with geological abundance
-// Coal breaks along its cleat into blocks, but not like masonry. The beds (about 7.5 cm) dip a little, swell and thin.
-//	In every bed the joints have their own spacing (8 to 20 cm), offset and lean, and they wander and are hackly. Now and
-//	then a block has broken out. A third of the joints is missing, so blocks run together with only a step between
-//	them, and every block face is broken into two hackly planes. Returns how high this point of a block stands (0 in a
-//	joint, up to about 1 on a block) and its gradient per meter. Joints along the face's own normal are left out, they
-//	would cover the whole face.
+// Coal breaks along its cleat as in a seam face: tall upright columns 5 to 16 cm wide between deep, dark joints, which
+//	run on through a tier of about 40 cm and change spacing, offset and lean (up to about 10 degrees) from tier to
+//	tier; they wander and are hackly, and a quarter of them is missing. The bedding shows only as faint, broken
+//	partings every 7.5 cm or so. Each column has its own height and its faces are fluted, upright prisms; now and then
+//	a column has broken out. Returns how high this point stands (0 in a joint, up to about 1 on a column) and its
+//	gradient per meter. Joints along the face's own normal are left out, they would cover the whole face.
 inline float CoalCleatBlocks(float3 P, float seed, float3 N_axes, out float3 grad)
 {
 	const float3 n_off = float3(seed * 1.3, seed * 2.9, seed * 0.7);
-	// (the joints wander and are hackly, the beds swell and thin)
 	const float3 Pw = P
-		+ 0.020 * float3(OreNoise3D(P * 8.0 + n_off), 0.0, OreNoise3D(P * 8.0 + n_off + 31.1))
-		+ 0.007 * float3(OreNoise3D(P * 23.0 + n_off + 5.3), 0.0, OreNoise3D(P * 23.0 + n_off + 41.7))
-		+ float3(0.0, 0.026 * OreNoise3D(P * 3.1 + n_off + 17.3) + 0.006 * OreNoise3D(P * 17.0 + n_off + 9.1), 0.0);
-	const float2 dip = float2(0.14 * sin(seed * 2.1 + 0.8), 0.14 * cos(seed * 2.1 + 0.8));
+		+ 0.016 * float3(OreNoise3D(P * float3(9.0, 2.5, 9.0) + n_off), 0.0, OreNoise3D(P * float3(9.0, 2.5, 9.0) + n_off + 31.1))
+		+ 0.006 * float3(OreNoise3D(P * 26.0 + n_off + 5.3), 0.0, OreNoise3D(P * 26.0 + n_off + 41.7))
+		+ float3(0.0, 0.020 * OreNoise3D(P * 3.1 + n_off + 17.3), 0.0);
+	const float2 dip = float2(0.10 * sin(seed * 2.1 + 0.8), 0.10 * cos(seed * 2.1 + 0.8));
+	const float yd = Pw.y + dip.x * Pw.x + dip.y * Pw.z;
 	const float bed = 0.075;
-	const float cy = (Pw.y + dip.x * Pw.x + dip.y * Pw.z) / bed + 0.37 * seed;
-	const float ly = floor(cy);
+	const float tier_h = 0.40;
+	const float cy = yd / bed + 0.37 * seed;
+	// (the tiers end at ragged heights, not all columns on one line)
+	const float ct = (yd + 0.14 * OreNoise3D(Pw * float3(7.0, 0.5, 7.0) + n_off + 63.1)) / tier_h + 0.53 * seed;
+	const float lt = floor(ct);
 	const int iseed = (int)(seed * 13.0);
-	const uint hl = OreHash3(int3(91, (int)ly, iseed));
-	const uint hl2 = OreHash3(int3(93, (int)ly, iseed));
-	// (each bed its own joint spacing and its own lean of the joints, up to about 20 degrees)
-	const float span_x = 0.08 + 0.12 * ((hl2 & 0xFFu) / 255.0);
-	const float span_z = 0.08 + 0.12 * ((hl & 0xFFu) / 255.0);
-	const float2 lean = 0.36 * (float2((hl2 >> 8u) & 0xFFu, (hl >> 16u) & 0xFFu) / 255.0 - 0.5) * 2.0;
-	const float y_in_bed = (frac(cy) - 0.5) * bed;
-	const float3 c = float3((Pw.x + lean.x * y_in_bed) / span_x + ((hl2 >> 16u) & 0xFFu) / 255.0, cy,
-		(Pw.z + lean.y * y_in_bed) / span_z + ((hl >> 8u) & 0xFFu) / 255.0);
+	const uint hl = OreHash3(int3(91, (int)lt, iseed));
+	const uint hl2 = OreHash3(int3(93, (int)lt, iseed));
+	const float span_x = 0.05 + 0.11 * ((hl2 & 0xFFu) / 255.0);
+	const float span_z = 0.05 + 0.11 * ((hl & 0xFFu) / 255.0);
+	const float2 lean = 0.18 * (float2((hl2 >> 8u) & 0xFFu, (hl >> 16u) & 0xFFu) / 255.0 - 0.5) * 2.0;
+	const float y_in_tier = (frac(ct) - 0.5) * tier_h;
+	const float3 c = float3((Pw.x + lean.x * y_in_tier) / span_x + ((hl2 >> 16u) & 0xFFu) / 255.0, cy,
+		(Pw.z + lean.y * y_in_tier) / span_z + ((hl >> 8u) & 0xFFu) / 255.0);
 	const float3 cell = floor(c);
 	const float3 f = c - cell;
 	const float3 size_m = float3(span_x, bed, span_z);
 	// (which joint is the nearer one on each axis, and is it there at all)
 	const int3 joint = int3(cell) + int3(f.x < 0.5 ? 0 : 1, f.y < 0.5 ? 0 : 1, f.z < 0.5 ? 0 : 1);
-	const uint hx = OreHash3(int3(joint.x, (int)ly, iseed + 5));
-	const uint hy = OreHash3(int3(joint.y, 7, iseed + 9));
-	const uint hz = OreHash3(int3(joint.z, (int)ly, iseed + 3));
-	const float3 missing = float3((hx & 0xFFu) < 90u ? 1.0 : 0.0, (hy & 0xFFu) < 30u ? 1.0 : 0.0, (hz & 0xFFu) < 90u ? 1.0 : 0.0);
-	const float3 to_face = min(f, 1.0 - f) * size_m + (N_axes + missing) * 1.0;
-	const float3 away = float3(f.x < 0.5 ? 1.0 : -1.0, f.y < 0.5 ? 1.0 : -1.0, f.z < 0.5 ? 1.0 : -1.0);
+	const uint hx = OreHash3(int3(joint.x, (int)lt, iseed + 5));
+	const uint hy = OreHash3(int3(joint.y, (int)floor(Pw.x * 4.0 + Pw.z * 4.0), iseed + 9));
+	const uint hz = OreHash3(int3(joint.z, (int)lt, iseed + 3));
+	const float3 missing = float3((hx & 0xFFu) < 64u ? 1.0 : 0.0, (hy & 0xFFu) < 225u ? 1.0 : 0.0, (hz & 0xFFu) < 64u ? 1.0 : 0.0);
+	// (the upright joints open wide and deep, the partings stay hairlines)
+	const float3 to_face = min(f, 1.0 - f) * size_m * float3(1.0, 2.2, 1.0) + (N_axes + missing) * 1.0;
+	const float3 away = float3(f.x < 0.5 ? 1.0 : -1.0, f.y < 0.5 ? 2.2 : -2.2, f.z < 0.5 ? 1.0 : -1.0);
 	float d = to_face.x;
 	float3 grad_d = float3(away.x, 0, 0);
 	if (to_face.y < d) { d = to_face.y; grad_d = float3(0, away.y, 0); }
 	if (to_face.z < d) { d = to_face.z; grad_d = float3(0, 0, away.z); }
-	// (open joints are wider than tight ones)
-	const float e1 = 0.0060 + 0.0080 * (((hx ^ hz) >> 8u & 0xFFu) / 255.0);
-	const float e0 = 0.25 * e1;
+	const float e1 = 0.0070 + 0.0170 * (((hx ^ hz) >> 8u & 0xFFu) / 255.0);
+	const float e0 = 0.30 * e1;
 	const float t = saturate((d - e0) / (e1 - e0));
 	const float s = t * t * (3.0 - 2.0 * t);
 	const float ds = (t > 0.0 && t < 1.0) ? 6.0 * t * (1.0 - t) / (e1 - e0) : 0.0;
-	const uint hb = OreHash3(int3(cell) + int3(0, 0, (int)(seed * 7.0)));
-	const uint hb2 = OreHash3(int3(cell) + int3(3, 11, (int)(seed * 7.0)));
-	// (now and then a block has broken out and leaves a pit)
-	const float hc = (((hb >> 4u) & 0xFu) < 2u) ? 0.12 : 0.55 + 0.45 * ((hb & 0xFFu) / 255.0);
-	const float3 keep = 1.0 - N_axes;
-	const float3 t1 = (float3((hb >> 8u) & 0xFFu, (hb >> 16u) & 0xFFu, hb >> 24u) / 255.0 - 0.5) * 9.0 * keep;
-	const float3 t2 = (float3(hb2 & 0xFFu, (hb2 >> 8u) & 0xFFu, (hb2 >> 16u) & 0xFFu) / 255.0 - 0.5) * 12.0 * keep;
-	const float3 q = (f - 0.5) * size_m;
+	// (a column is the same from the bottom to the top of its tier)
+	const int3 col = int3((int)cell.x, (int)lt, (int)cell.z);
+	const uint hb = OreHash3(col + int3(0, 0, (int)(seed * 7.0)));
+	const uint hb2 = OreHash3(col + int3(3, 11, (int)(seed * 7.0)));
+	const float hc = (((hb >> 4u) & 0xFu) < 2u) ? 0.15 : 0.50 + 0.50 * ((hb & 0xFFu) / 255.0);
+	// (the faces of a column are upright prisms: they tilt sideways, hardly up or down)
+	const float3 keep = (1.0 - N_axes) * float3(1.0, 0.25, 1.0);
+	const float3 t1 = (float3((hb >> 8u) & 0xFFu, (hb >> 16u) & 0xFFu, hb >> 24u) / 255.0 - 0.5) * 14.0 * keep;
+	const float3 t2 = (float3(hb2 & 0xFFu, (hb2 >> 8u) & 0xFFu, (hb2 >> 16u) & 0xFFu) / 255.0 - 0.5) * 18.0 * keep;
+	const float3 q = float3(f.x - 0.5, frac(ct) - 0.5, f.z - 0.5) * float3(span_x, tier_h, span_z);
 	const float p1 = dot(t1, q);
 	const float p2 = dot(t2, q) + 0.15 * ((hb2 >> 24u) / 255.0 - 0.5);
 	const float plane = min(p1, p2);
@@ -2336,8 +2340,13 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 					// Blocks along the cleat, each with its own height and tilt, their faces a little hackly:
 					float3 grad_blk;
 					const float blk = CoalCleatBlocks(P_pom, ore_seed, abs(N_geom), grad_blk);
-					f_comb = 0.72 * blk + 0.16 * r2_val + 0.12 * r1_val;
-					df_comb = 0.72 * grad_blk + 0.16 * dr2 + 0.12 * dr1;
+					//	(and over it a fine hackly fracture of a few millimeters, upright like the cleat)
+					const float3 hk_p = P_pom * float3(140.0, 45.0, 140.0) + f_off;
+					const float4 hk = OreNoise3DGrad(hk_p);
+					const float hk_val = 1.0 - saturate(abs(hk.x) * 2.2);
+					const float3 hk_d = (abs(hk.x) * 2.2 < 1.0) ? (-2.2 * sign(hk.x) * hk.yzw * float3(140.0, 45.0, 140.0)) : 0;
+					f_comb = 0.70 * blk + 0.12 * hk_val + 0.10 * r2_val + 0.08 * r1_val;
+					df_comb = 0.70 * grad_blk + 0.12 * hk_d + 0.10 * dr2 + 0.08 * dr1;
 				}
 				const float facet_amp = is_coal ? 0.86 : 0.56;
 				facets = (1.0 - facet_amp) + facet_amp * f_comb;
@@ -2388,7 +2397,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 			if (is_coal)
 			{
 				// Visible dry-charcoal crag highlights vs deep soot cleat crevices + coarse matte-satin roughness:
-				ore_col *= (half)(0.70 + 0.90 * facets);
+				ore_col *= (half)(0.22 + 1.40 * facets * sqrt(facets));
 				//	(the block faces of bright coal are satin, the joints dull)
 				ore_surf.g = clamp((half)lerp(0.92, 0.46, saturate(facets * 1.2)), 0.42h, 0.95h);
 				ore_surf.a = clamp(ore_surf.a, 0.052h, 0.090h);
