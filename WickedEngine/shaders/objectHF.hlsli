@@ -928,35 +928,67 @@ inline float OrePockets3D(float3 p, float blocky, float pres_min)
 
 // Continuous world-space 3D angular mineral-clast & bedded-pocket field for MaterialComponent::SetOreOverlay():
 //	unified coal-style compact cleaved inclusions across all non-gem ores, scaling cell occupancy & size with geological abundance
-// Coal breaks along its cleat into blocks: beds about 8 cm thick, cut by two sets of upright joints whose spacing and
-//	offset change from bed to bed. Returns how high this point of a block stands (0 in a joint, up to about 1 on a block)
-//	and its gradient per meter. Joints along the face's own normal are left out, they would cover the whole face.
+// Coal breaks along its cleat into blocks, but not like masonry. The beds (about 7.5 cm) dip a little, swell and thin.
+//	In every bed the joints have their own spacing (8 to 20 cm), offset and lean, and they wander and are hackly. Now and
+//	then a block has broken out. A third of the joints is missing, so blocks run together with only a step between
+//	them, and every block face is broken into two hackly planes. Returns how high this point of a block stands (0 in a
+//	joint, up to about 1 on a block) and its gradient per meter. Joints along the face's own normal are left out, they
+//	would cover the whole face.
 inline float CoalCleatBlocks(float3 P, float seed, float3 N_axes, out float3 grad)
 {
-	const float bed = 0.080;
-	const float cy = P.y / bed + 0.37 * seed;
+	const float3 n_off = float3(seed * 1.3, seed * 2.9, seed * 0.7);
+	// (the joints wander and are hackly, the beds swell and thin)
+	const float3 Pw = P
+		+ 0.020 * float3(OreNoise3D(P * 8.0 + n_off), 0.0, OreNoise3D(P * 8.0 + n_off + 31.1))
+		+ 0.007 * float3(OreNoise3D(P * 23.0 + n_off + 5.3), 0.0, OreNoise3D(P * 23.0 + n_off + 41.7))
+		+ float3(0.0, 0.026 * OreNoise3D(P * 3.1 + n_off + 17.3) + 0.006 * OreNoise3D(P * 17.0 + n_off + 9.1), 0.0);
+	const float2 dip = float2(0.14 * sin(seed * 2.1 + 0.8), 0.14 * cos(seed * 2.1 + 0.8));
+	const float bed = 0.075;
+	const float cy = (Pw.y + dip.x * Pw.x + dip.y * Pw.z) / bed + 0.37 * seed;
 	const float ly = floor(cy);
-	const uint hl = OreHash3(int3(91, (int)ly, (int)(seed * 13.0)));
-	const float2 span = float2(0.110, 0.150) * (0.70 + 0.6 * float2(hl & 0xFFu, (hl >> 8u) & 0xFFu) / 255.0);
-	const float2 shift = float2((hl >> 16u) & 0xFFu, hl >> 24u) / 255.0;
-	const float3 c = float3(P.x / span.x + shift.x, cy, P.z / span.y + shift.y);
+	const int iseed = (int)(seed * 13.0);
+	const uint hl = OreHash3(int3(91, (int)ly, iseed));
+	const uint hl2 = OreHash3(int3(93, (int)ly, iseed));
+	// (each bed its own joint spacing and its own lean of the joints, up to about 20 degrees)
+	const float span_x = 0.08 + 0.12 * ((hl2 & 0xFFu) / 255.0);
+	const float span_z = 0.08 + 0.12 * ((hl & 0xFFu) / 255.0);
+	const float2 lean = 0.36 * (float2((hl2 >> 8u) & 0xFFu, (hl >> 16u) & 0xFFu) / 255.0 - 0.5) * 2.0;
+	const float y_in_bed = (frac(cy) - 0.5) * bed;
+	const float3 c = float3((Pw.x + lean.x * y_in_bed) / span_x + ((hl2 >> 16u) & 0xFFu) / 255.0, cy,
+		(Pw.z + lean.y * y_in_bed) / span_z + ((hl >> 8u) & 0xFFu) / 255.0);
 	const float3 cell = floor(c);
 	const float3 f = c - cell;
-	const float3 size_m = float3(span.x, bed, span.y);
-	const float3 to_face = min(f, 1.0 - f) * size_m + N_axes * 1.0;
+	const float3 size_m = float3(span_x, bed, span_z);
+	// (which joint is the nearer one on each axis, and is it there at all)
+	const int3 joint = int3(cell) + int3(f.x < 0.5 ? 0 : 1, f.y < 0.5 ? 0 : 1, f.z < 0.5 ? 0 : 1);
+	const uint hx = OreHash3(int3(joint.x, (int)ly, iseed + 5));
+	const uint hy = OreHash3(int3(joint.y, 7, iseed + 9));
+	const uint hz = OreHash3(int3(joint.z, (int)ly, iseed + 3));
+	const float3 missing = float3((hx & 0xFFu) < 90u ? 1.0 : 0.0, (hy & 0xFFu) < 30u ? 1.0 : 0.0, (hz & 0xFFu) < 90u ? 1.0 : 0.0);
+	const float3 to_face = min(f, 1.0 - f) * size_m + (N_axes + missing) * 1.0;
 	const float3 away = float3(f.x < 0.5 ? 1.0 : -1.0, f.y < 0.5 ? 1.0 : -1.0, f.z < 0.5 ? 1.0 : -1.0);
 	float d = to_face.x;
 	float3 grad_d = float3(away.x, 0, 0);
 	if (to_face.y < d) { d = to_face.y; grad_d = float3(0, away.y, 0); }
 	if (to_face.z < d) { d = to_face.z; grad_d = float3(0, 0, away.z); }
-	const float e0 = 0.0020, e1 = 0.0110;
+	// (open joints are wider than tight ones)
+	const float e1 = 0.0060 + 0.0080 * (((hx ^ hz) >> 8u & 0xFFu) / 255.0);
+	const float e0 = 0.25 * e1;
 	const float t = saturate((d - e0) / (e1 - e0));
 	const float s = t * t * (3.0 - 2.0 * t);
 	const float ds = (t > 0.0 && t < 1.0) ? 6.0 * t * (1.0 - t) / (e1 - e0) : 0.0;
 	const uint hb = OreHash3(int3(cell) + int3(0, 0, (int)(seed * 7.0)));
-	const float hc = 0.45 + 0.55 * ((hb & 0xFFu) / 255.0);
-	const float3 tilt = (float3((hb >> 8u) & 0xFFu, (hb >> 16u) & 0xFFu, hb >> 24u) / 255.0 - 0.5) * 9.0 * (1.0 - N_axes);
-	const float plane = dot(tilt, (f - 0.5) * size_m);
+	const uint hb2 = OreHash3(int3(cell) + int3(3, 11, (int)(seed * 7.0)));
+	// (now and then a block has broken out and leaves a pit)
+	const float hc = (((hb >> 4u) & 0xFu) < 2u) ? 0.12 : 0.55 + 0.45 * ((hb & 0xFFu) / 255.0);
+	const float3 keep = 1.0 - N_axes;
+	const float3 t1 = (float3((hb >> 8u) & 0xFFu, (hb >> 16u) & 0xFFu, hb >> 24u) / 255.0 - 0.5) * 9.0 * keep;
+	const float3 t2 = (float3(hb2 & 0xFFu, (hb2 >> 8u) & 0xFFu, (hb2 >> 16u) & 0xFFu) / 255.0 - 0.5) * 12.0 * keep;
+	const float3 q = (f - 0.5) * size_m;
+	const float p1 = dot(t1, q);
+	const float p2 = dot(t2, q) + 0.15 * ((hb2 >> 24u) / 255.0 - 0.5);
+	const float plane = min(p1, p2);
+	const float3 tilt = (p1 < p2) ? t1 : t2;
 	const float top = hc + plane;
 	grad = s * tilt + top * ds * grad_d;
 	return s * top;
