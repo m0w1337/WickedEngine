@@ -983,18 +983,21 @@ inline float CoalCleatBlocks(float3 P, float seed, float3 N_axes, out float3 gra
 	const int3 col = int3((int)cell.x, (int)lt, (int)cell.z);
 	const uint hb = OreHash3(col + int3(0, 0, (int)(seed * 7.0)));
 	const uint hb2 = OreHash3(col + int3(3, 11, (int)(seed * 7.0)));
-	const float hc = (((hb >> 4u) & 0xFu) < 2u) ? 0.15 : 0.50 + 0.50 * ((hb & 0xFFu) / 255.0);
+	const float hc = (((hb >> 4u) & 0xFu) < 2u) ? 0.38 : 0.62 + 0.38 * ((hb & 0xFFu) / 255.0);
 	// (the faces of a column are upright prisms: they tilt sideways, hardly up or down)
 	const float3 keep = (1.0 - N_axes) * float3(1.0, 0.25, 1.0);
-	const float3 t1 = (float3((hb >> 8u) & 0xFFu, (hb >> 16u) & 0xFFu, hb >> 24u) / 255.0 - 0.5) * 14.0 * keep;
-	const float3 t2 = (float3(hb2 & 0xFFu, (hb2 >> 8u) & 0xFFu, (hb2 >> 16u) & 0xFFu) / 255.0 - 0.5) * 18.0 * keep;
+	const float3 t1 = (float3((hb >> 8u) & 0xFFu, (hb >> 16u) & 0xFFu, hb >> 24u) / 255.0 - 0.5) * 8.0 * keep;
+	const float3 t2 = (float3(hb2 & 0xFFu, (hb2 >> 8u) & 0xFFu, (hb2 >> 16u) & 0xFFu) / 255.0 - 0.5) * 11.0 * keep;
 	const float3 q = float3(f.x - 0.5, frac(ct) - 0.5, f.z - 0.5) * float3(span_x, tier_h, span_z);
 	const float p1 = dot(t1, q);
 	const float p2 = dot(t2, q) + 0.15 * ((hb2 >> 24u) / 255.0 - 0.5);
 	const float plane = min(p1, p2);
 	const float3 tilt = (p1 < p2) ? t1 : t2;
-	const float top = hc + plane;
-	grad = s * tilt + top * ds * grad_d;
+	// (a steeply tilted face must not fall below the joints: a negative height broke the shading into flat black
+	//	patches with white spots)
+	const float top_raw = hc + plane;
+	const float top = max(top_raw, 0.08);
+	grad = (top_raw > 0.08 ? s * tilt : 0) + top * ds * grad_d;
 	return s * top;
 }
 
@@ -2309,6 +2312,8 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 			// Screen-space derivatives of smooth macro crown + world pos (outside inner branches for uniform quad ops):
 			const float crown_dx = ddx_fine(crown);
 			const float crown_dy = ddy_fine(crown);
+			const float signed_dx = ddx_fine(signed_ore);
+			const float signed_dy = ddy_fine(signed_ore);
 			const float3 P_dx = ddx_fine(P_pom);
 			const float3 P_dy = ddy_fine(P_pom);
 
@@ -2341,10 +2346,12 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 					float3 grad_blk;
 					const float blk = CoalCleatBlocks(P_pom, ore_seed, abs(N_geom), grad_blk);
 					//	(and over it a fine hackly fracture of a few millimeters, upright like the cleat)
-					const float3 hk_p = P_pom * float3(140.0, 45.0, 140.0) + f_off;
+					//	(gentle and fading out with distance: steeper it caught the sun in white streaks)
+					const float3 hk_p = P_pom * float3(90.0, 30.0, 90.0) + f_off;
 					const float4 hk = OreNoise3DGrad(hk_p);
-					const float hk_val = 1.0 - saturate(abs(hk.x) * 2.2);
-					const float3 hk_d = (abs(hk.x) * 2.2 < 1.0) ? (-2.2 * sign(hk.x) * hk.yzw * float3(140.0, 45.0, 140.0)) : 0;
+					const float hk_fade = saturate((6.0 - dist) * 0.25);
+					const float hk_val = 1.0 - saturate(abs(hk.x) * 1.6);
+					const float3 hk_d = (abs(hk.x) * 1.6 < 1.0) ? (-1.6 * sign(hk.x) * hk.yzw * float3(90.0, 30.0, 90.0) * 0.35 * hk_fade) : 0;
 					f_comb = 0.70 * blk + 0.12 * hk_val + 0.10 * r2_val + 0.08 * r1_val;
 					df_comb = 0.70 * grad_blk + 0.12 * hk_d + 0.10 * dr2 + 0.08 * dr1;
 				}
@@ -2397,9 +2404,10 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 			if (is_coal)
 			{
 				// Visible dry-charcoal crag highlights vs deep soot cleat crevices + coarse matte-satin roughness:
-				ore_col *= (half)(0.22 + 1.40 * facets * sqrt(facets));
+				const float facets01 = saturate(facets);
+				ore_col *= (half)(0.22 + 1.40 * facets01 * sqrt(facets01));
 				//	(the block faces of bright coal are satin, the joints dull)
-				ore_surf.g = clamp((half)lerp(0.92, 0.46, saturate(facets * 1.2)), 0.42h, 0.95h);
+				ore_surf.g = clamp((half)lerp(0.92, 0.58, saturate(facets * 1.2)), 0.55h, 0.95h);
 				ore_surf.a = clamp(ore_surf.a, 0.052h, 0.090h);
 			}
 
@@ -2428,8 +2436,33 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 				ore_macro_bump = half2((half)(slope.x * dist_fade), (half)(slope.y * dist_fade));
 			}
 
+			// The rock rolls down into a deep furrow around every deposit, so the ore lies in a groove of its own: the
+			//	normals of the rock outside the ore bend in toward it over the outer band of the field.
+			half2 groove_bump = 0;
+			const float groove_w = 0.085;
+			if (nrm_str > 0 && signed_ore < 0.0 && signed_ore > -groove_w)
+			{
+				const float3 r1 = cross(P_dy, N_geom);
+				const float3 r2 = cross(N_geom, P_dx);
+				const float det = dot(P_dx, r1);
+				if (abs(det) > 1e-12)
+				{
+					const float3 grad_s = (signed_dx * r1 + signed_dy * r2) / det;
+					const float u = -signed_ore / groove_w; // 0 at the ore, 1 where the furrow begins
+					// depth (1 - u)^2, so its slope 2 (1 - u) is steepest at the ore's edge
+					const float3 grad_h = grad_s * (2.0 * (1.0 - u) / groove_w) * 0.055;
+					float2 slope = float2(-dot(grad_h, T_unit), -dot(grad_h, B_unit));
+					const float len_s = length(slope);
+					if (len_s > 2.2)
+						slope *= 2.2 / len_s;
+					const float dist_fade = saturate(1.0 - max(dist - 18.0, 0.0) * 0.04);
+					groove_bump = (half2)(slope * dist_fade);
+				}
+			}
 			const float edge_t = smoothstep(-0.024, 0.0, signed_ore);
-			const float outer_ao = 1.0 - (is_coal ? 0.72 : 0.64) * rim_strength * (edge_t > 0.0 ? pow(edge_t, 1.55) : 0.0) * (1.0 - mask);
+			const float groove_t = smoothstep(-groove_w, 0.0, signed_ore);
+			const float outer_ao = (1.0 - (is_coal ? 0.72 : 0.64) * rim_strength * (edge_t > 0.0 ? pow(edge_t, 1.55) : 0.0) * (1.0 - mask))
+				* (1.0 - 0.62 * groove_t * groove_t * (1.0 - mask));
 			const float inner_ao = is_coal ? lerp(0.48, 1.05, saturate(facets * 1.12)) : lerp(0.66, 1.05, saturate(facets * 1.10));
 			const float depth_ao = lerp(outer_ao, inner_ao, mask);
 
@@ -2451,7 +2484,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 				const half ore_nrm_scale = is_coal ? min((half)(nrm_str * 0.90), 1.40h) : min((half)(nrm_str * 0.95), 1.40h);
 				const half2 rock_nrm = surface.bumpColor.rg;
 				const half2 mineral_nrm = rock_nrm * rock_carry + ore_nrm_rg * ore_nrm_scale;
-				surface.bumpColor.rg = lerp(rock_nrm, mineral_nrm, (half)mask) + ore_macro_bump;
+				surface.bumpColor.rg = lerp(rock_nrm, mineral_nrm, (half)mask) + ore_macro_bump + groove_bump * (half)(1.0 - mask);
 				surface.bumpColor.b = 1.0h;
 			}
 			const half host_occlusion = surfaceMap.r;
