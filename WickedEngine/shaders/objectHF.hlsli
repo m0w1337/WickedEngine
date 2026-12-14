@@ -1026,7 +1026,8 @@ inline float CoalCleatBlocks(float3 P, float seed, float3 N_axes, out float3 gra
 inline float EvalOreVeinField(float3 P, float coverage, float scale, float style_blend, float seed)
 {
 	const bool is_coal = (style_blend < 0.07);
-	const float bed_y = is_coal ? 1.38 : (1.26 - 0.26 * saturate(style_blend * (1.0 / 0.80)));
+	const bool is_noble_metal = (style_blend >= 0.08 && style_blend <= 0.19);
+	const float bed_y = is_coal ? 1.38 : (is_noble_metal ? 0.92 : (1.26 - 0.26 * saturate(style_blend * (1.0 / 0.80))));
 	const float xz_s = is_coal ? 0.90 : 0.96;
 	const float3 s_off = float3(seed * 13.7, seed * 29.3, seed * 41.9);
 	const float3 q0 = float3(P.x * xz_s, P.y * bed_y, P.z * xz_s) * scale + s_off;
@@ -1058,8 +1059,100 @@ inline float EvalOreVeinField(float3 P, float coverage, float scale, float style
 	const float crag = (1.0 - abs(OreNoise3D(qp * float3(4.6, 5.0, 4.6) + float3(2.3, 8.7, 5.1))) * 2.0) * 0.092
 		+ OreNoise3D(qp * float3(10.8, 11.5, 10.8) - float3(6.1, 1.9, 9.4)) * 0.050;
 
+	if (is_noble_metal)
+	{
+		// Ragged, angular fracture-intersection seams & wispy offshoots (no smooth banana curves, no 30 cm sheets):
+		const float3 qv = qp * float3(1.42, 1.18, 1.42) + w2_fold * 0.14;
+		const float n1 = OreNoise3D(qv + float3(3.7, 1.9, 6.3))
+			+ 0.32 * OreNoise3D(qv * 2.70 + float3(1.3, 6.8, 4.2));
+		const float n2 = OreNoise3D(qv * 1.24 + float3(9.2, 5.7, 1.4))
+			+ 0.30 * OreNoise3D(qv * 2.90 + float3(7.4, 2.1, 8.6));
+		const float d_a = abs(n1) + 0.36 * abs(n2);
+		const float vein_a = 1.0 - d_a * 1.66;
+
+		const float n3 = OreNoise3D(qv * 2.35 + float3(8.1, 4.4, 2.7));
+		const float n4 = OreNoise3D(qv * 2.70 + float3(2.5, 7.8, 5.9));
+		const float d_b = abs(n3) + 0.40 * abs(n4);
+		const float branch_gate = saturate(1.22 - abs(n1) * 2.8);
+		const float vein_b = (1.0 - d_b * 1.96) * branch_gate;
+
+		const float pinch = OreNoise3D(qv * 3.10 + float3(5.4, 8.9, 3.2)) * 0.044;
+		const float pocket_env = lerp(0.85, 1.03, smoothstep(0.05, 0.50, max(p_main, 0.88 * p_sat)));
+		const float p_vein = saturate(max(vein_a, vein_b * 0.96) * pocket_env + pinch);
+		return saturate(p_vein + crag * 0.85 * smoothstep(0.48, 0.80, p_vein));
+	}
+
 	const float p_core = max(p_main, 0.80 * p_sat) * cluster;
 	return saturate(p_core + crag * smoothstep(0.36, 0.64, p_core));
+}
+
+// Composite 3D physical depth (in meters; 0 at host rock top, >0 inward into rock/furrow, <0 protruding outward):
+inline float EvalOreCompositeDepth(
+	float2 uv,
+	float2 uv0,
+	float s0,
+	float2 grad_s_uv,
+	bool has_disp,
+	Texture2D<half4> disp_tex,
+	Texture2D<half4> sheen_tex,
+	float2 uv_dx,
+	float2 uv_dy,
+	float2 ore_uv_off,
+	float uv_scale,
+	float2 ore_dx,
+	float2 ore_dy,
+	float host_relief_m,
+	float groove_w,
+	float groove_depth_m,
+	float base_lift_m,
+	float crystal_amp_m,
+	bool is_coal,
+	bool is_noble_metal,
+	float3 P0,
+	float3 T_unit,
+	float3 B_unit,
+	float3 N_abs,
+	float meters_per_uv,
+	float ore_seed
+)
+{
+	const float2 duv = uv - uv0;
+	const float s = s0 + dot(grad_s_uv, duv);
+	const float u_g = saturate(-s / groove_w);
+	const float h_rock = has_disp ? (float)disp_tex.SampleGrad(sampler_linear_wrap, uv, uv_dx, uv_dy).r : 0.5;
+	const float rock_give = 0.68 + 0.64 * (1.0 - h_rock);
+	const float g_furrow = (1.0 - u_g) * (1.0 - u_g) * rock_give;
+	const float Z_host = host_relief_m * (1.0 - h_rock) + groove_depth_m * g_furrow;
+
+	if (s <= -0.034)
+	{
+		return Z_host;
+	}
+
+	const float crown_w = is_noble_metal ? 0.055 : 0.090;
+	const float u_c = saturate(s / crown_w);
+	const float crown = 1.0 - (1.0 - u_c) * (1.0 - u_c) * (1.0 - 0.35 * u_c);
+	const float h_tex = (float)sheen_tex.SampleGrad(sampler_objectshader, uv * uv_scale + ore_uv_off, ore_dx, ore_dy).a;
+	float h_detail = h_tex;
+	if (is_coal)
+	{
+		float3 dummy_g;
+		const float3 P_uv = P0 + (T_unit * duv.x + B_unit * duv.y) * meters_per_uv;
+		const float blk = CoalCleatBlocks(P_uv, ore_seed, N_abs, dummy_g);
+		h_detail = 0.62 * saturate(blk) + 0.38 * h_tex;
+	}
+	const float h_edge_gain = is_noble_metal ? 0.028 : 0.020;
+	const float rock_edge_gain = is_noble_metal ? 0.024 : 0.024;
+	const float s_edge = s + (h_detail - 0.42) * h_edge_gain - (h_rock - 0.50) * rock_edge_gain;
+	const float emerge = smoothstep(-0.014, 0.016, s_edge);
+	if (is_noble_metal)
+	{
+		// Flush rock-embedded metallic seam (carries host rock contour with striated/hackly micro-relief, zero convex pillow):
+		const float Z_flush = Z_host - crown * (crystal_amp_m * (h_detail - 0.35));
+		return lerp(Z_host, Z_flush, emerge);
+	}
+	const float Z_ore_top = (0.46 * host_relief_m + 0.55 * groove_depth_m) - crown * (base_lift_m + crystal_amp_m * h_detail);
+	return lerp(Z_host, min(Z_host, Z_ore_top), emerge);
 }
 
 inline float3 OreGradVec(uint h)
@@ -1213,6 +1306,15 @@ inline float DecodeOreDepositEdgeDist(float ore_edge_raw, float2 uv0_pre_pom, fl
 	return d * 0.5;
 }
 
+inline float EvalOreDepositTaper(float ore_edge_raw, float2 uv, float2 tex_mul, float3 P_world, float ore_seed, out float out_deposit_fade)
+{
+	const float d = DecodeOreDepositEdgeDist(ore_edge_raw, uv, tex_mul);
+	const float n = OreNoise3D(P_world * 4.2 + float3(ore_seed * 1.7, ore_seed * 3.1, ore_seed * 2.3));
+	const float eff = d + n * 0.022 * saturate((d - 0.012) * 14.0);
+	out_deposit_fade = smoothstep(0.004, 0.085, d);
+	return smoothstep(0.018, 0.145, eff);
+}
+
 inline void OreGemHouseholderAxesTabular(uint h, float3 N_grid, out float3 v1, out float3 v2)
 {
 	const uint hb = OreWangHash(h ^ 0x6c8e9cf5u);
@@ -1295,6 +1397,7 @@ inline void EvalOreGemRay(
 	out float best_ridge,
 	out float best_thick,
 	out float best_sock,
+	out float3 out_sock_dir_grid,
 	out float3 out_N_grid,
 	out float3 out_Npav_grid,
 	out float3 out_q_loc,
@@ -1306,6 +1409,7 @@ inline void EvalOreGemRay(
 	best_ridge = 0.0;
 	best_thick = 0.0;
 	best_sock = 0.0;
+	out_sock_dir_grid = 0;
 	out_N_grid = N_grid;
 	out_Npav_grid = -N_grid;
 	out_q_loc = 0;
@@ -1378,7 +1482,11 @@ inline void EvalOreGemRay(
 					const float sock_rad = is_tabular ? (rad * 0.74) : (rad * 0.85);
 					const float sock_span = is_tabular ? (rad * 0.34) : (rad * 0.60);
 					const float sock_w = saturate(1.0 - (dist_rock - sock_rad) / max(sock_span, 1e-4));
-					best_sock = max(best_sock, sock_w);
+					if (sock_w > best_sock)
+					{
+						best_sock = sock_w;
+						out_sock_dir_grid = (ctr - p_rock) / max(dist_rock, 1e-4);
+					}
 
 					const float3 v_to_c = ctr - p_surf;
 					const float t_closest = dot(v_to_c, D_grid) / d_len2;
@@ -1468,8 +1576,8 @@ inline void EvalOreGemRay(
 							if (ten3_b.y > ten_b) { ten2_b = ten_b; ten_b = ten3_b.y; id_en_b = 5u; } else { ten2_b = ten3_b.y; }
 							if (ten3_b.z > ten_b) { ten2_b = ten_b; ten_b = ten3_b.z; id_en_b = 6u; } else if (ten3_b.z > ten2_b) { ten2_b = ten3_b.z; }
 							const float tex_b = min(tex3_b.x, min(tex3_b.y, tex3_b.z));
-							const bool hit1 = (t_enter < t_exit && t_enter < t_rock);
-							const bool hit2 = (ten_b < tex_b && ten_b < t_rock);
+							const bool hit1 = (t_enter + 0.0008 < t_exit && t_enter < t_rock);
+							const bool hit2 = (ten_b + 0.0008 < tex_b && ten_b < t_rock);
 							if (hit1 && hit2)
 							{
 								second_t = min(second_t, max(t_enter, ten_b));
@@ -1484,7 +1592,7 @@ inline void EvalOreGemRay(
 							}
 						}
 
-						if (t_enter < t_exit && t_enter < t_rock)
+						if (t_enter + 0.0008 < t_exit && t_enter < t_rock)
 						{
 							if (t_enter < best_t)
 							{
@@ -2051,6 +2159,10 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 
 #if !defined(PREPASS) && !defined(WATER) && !defined(TRANSPARENT) && !defined(ENVMAPRENDERING) && !defined(SHEEN) && !defined(CLEARCOAT) && !defined(ANISOTROPIC) && !defined(CARTOON) && !defined(TERRAINBLENDED) && !defined(PLANARREFLECTION) && !defined(INTERIORMAPPING) && !defined(UNLIT) && defined(OBJECTSHADER_USE_UVSETS) && defined(OBJECTSHADER_USE_TANGENT)
 	half3 ore_gem_fire_unit = 0;
+	half ore_direct_shadow = 1.0h;
+	half3 ore_noble_f0 = 0;
+	half ore_noble_mask = 0;
+	half ore_noble_glint = 0;
 	[branch]
 	if (material.IsOreOverlay() && material.textures[SHEENCOLORMAP].IsValid())
 	{
@@ -2066,13 +2178,17 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 		const float3 T_unit = any(TBN[0]) ? normalize(TBN[0]) : float3(1, 0, 0);
 		const float3 B_unit = any(TBN[1]) ? normalize(TBN[1]) : float3(0, 1, 0);
 		const float3 N_geom = surface.N;
-		const float meters_per_uv = 0.5 / max(abs(material.texMulAdd.x), 1e-4);
+		// TEXTURE_TILE_METERS = 2.0 m (4 blocks of 0.5 m); texMulAdd.x = 2.0 / tile_meters -> 1 UV unit = 2.0 / texMulAdd.x meters:
+		const float meters_per_uv = 2.0 / max(abs(material.texMulAdd.x), 1e-4);
+		const float2 uv_dx = ddx_coarse(uv0_pre_pom);
+		const float2 uv_dy = ddy_coarse(uv0_pre_pom);
 		const float2 pom_uv_delta = uvsets.xy - uv0_pre_pom;
-		const float rock_h = material.textures[DISPLACEMENTMAP].IsValid()
+		const bool has_disp = material.textures[DISPLACEMENTMAP].IsValid();
+		const float rock_h = has_disp
 			? (float)material.textures[DISPLACEMENTMAP].Sample(sampler_objectshader, uvsets).r
 			: 0.5;
-		const float pom_fade = saturate((16.0 - dist) * (1.0 / 6.0));
-		const float pom_depth_m = (float)material.GetParallaxOcclusionMapping() * meters_per_uv * pom_fade;
+		const float pom_fade_dist = saturate((16.0 - dist) * (1.0 / 6.0));
+		const float pom_depth_m = (float)material.GetParallaxOcclusionMapping() * meters_per_uv * pom_fade_dist;
 		const float3 P_pom = surface.P
 			+ (T_unit * pom_uv_delta.x + B_unit * pom_uv_delta.y) * meters_per_uv
 			- N_geom * ((1.0 - rock_h) * pom_depth_m * 0.65);
@@ -2082,10 +2198,8 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 #else
 		const float ore_edge_raw = 1.0;
 #endif
-		const float ore_edge_dist = DecodeOreDepositEdgeDist(ore_edge_raw, uv0_pre_pom, material.texMulAdd.xy);
-		const float ore_edge_noise = OreNoise3D(P_pom * 4.2 + float3(ore_seed * 1.7, ore_seed * 3.1, ore_seed * 2.3));
-		const float ore_edge_eff = ore_edge_dist + ore_edge_noise * 0.020 * saturate((ore_edge_dist - 0.015) * 14.0);
-		const float ore_taper = smoothstep(0.018, 0.145, ore_edge_eff);
+		float deposit_fade;
+		const float ore_taper = EvalOreDepositTaper(ore_edge_raw, uv0_pre_pom, material.texMulAdd.xy, P_pom, ore_seed, deposit_fade);
 
 		[branch]
 		if (style_blend > 0.82)
@@ -2131,11 +2245,11 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 				}
 			}
 
-			const float slab_depth = max(pom_depth_m, 0.022 * pom_fade);
+			const float slab_depth = clamp(pom_depth_m * 0.65, 0.016 * pom_fade_dist, 0.023 * pom_fade_dist);
 			float z_rock = (pom_depth_m > 0.001) ? ((1.0 - rock_h) * slab_depth) : 0.013;
 			if (is_tabular)
 			{
-				z_rock += 0.007 * pom_fade;
+				z_rock += 0.007 * pom_fade_dist;
 			}
 			const float t_rock = z_rock / max(dot(V_ray, N_geom), 0.28);
 
@@ -2147,6 +2261,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 			float gem_thick = 0.0;
 			float gem_ridge = 0.0;
 			float gem_sock = 0.0;
+			float3 gem_sock_dir_grid = 0;
 			float3 gem_N_grid = N_grid;
 			float3 gem_Npav_grid = -N_grid;
 			float3 gem_q_loc = 0;
@@ -2158,12 +2273,12 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 				EvalOreGemRay(
 					P_surf_grid * gem_scale + s_off0, P_mid_grid * gem_scale + s_off0, D_dir_grid * gem_scale, N_grid,
 					t_rock, gem_scale, gem_thresh, ore_taper, is_tabular, seed_u ^ 0x243f6a88u,
-					gem_t, gem_ridge, gem_thick, gem_sock, gem_N_grid, gem_Npav_grid, gem_q_loc, gem_rot_hash, gem_hit_meta
+					gem_t, gem_ridge, gem_thick, gem_sock, gem_sock_dir_grid, gem_N_grid, gem_Npav_grid, gem_q_loc, gem_rot_hash, gem_hit_meta
 				);
 			}
 
 			const float mask = (gem_t < 1e5) ? saturate((t_rock - gem_t) * 1800.0) : 0.0;
-			const float vug_mask = is_tabular ? smoothstep(0.52, 0.88, gem_sock) : 0.0;
+			const float vug_mask = is_tabular ? (smoothstep(0.62, 0.92, gem_sock - 0.24 * (rock_h - 0.5)) * deposit_fade) : 0.0;
 
 			if (is_tabular && vug_mask > 0.001 && mask < 0.999)
 			{
@@ -2181,8 +2296,17 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 				surfaceMap = lerp(surfaceMap, half4(1.0h, 0.48h, 0.0h, 0.05h), (half)vug_mask);
 			}
 
+			if (gem_sock > 0.01 && mask < 0.999)
+			{
+				// Subtle inward rock-socket bevel around every Diamond & Uranium crystal pocket:
+				const float3 sock_dir_w = mul(transpose(R_grid), gem_sock_dir_grid);
+				const float2 sock_bump = float2(dot(sock_dir_w, T_unit), dot(sock_dir_w, B_unit))
+					* (gem_sock * (1.0 - 0.45 * gem_sock) * 0.95 * min(rim_strength, 1.35) * deposit_fade);
+				surface.bumpColor.rg += (half2)(sock_bump * (1.0 - mask));
+			}
+
 			const float ao_gain = is_tabular ? 0.46 : 0.62;
-			float outer_ao = 1.0 - ao_gain * min(rim_strength, 1.35) * (gem_sock > 0.0 ? pow(gem_sock, 1.5) : 0.0) * (1.0 - mask);
+			float outer_ao = 1.0 - ao_gain * min(rim_strength, 1.35) * deposit_fade * (gem_sock > 0.0 ? pow(gem_sock, 1.5) : 0.0) * (1.0 - mask);
 			surface.occlusion *= (half)saturate(lerp(outer_ao, 1.0, mask));
 
 			if (mask > 0.001)
@@ -2311,221 +2435,410 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 		}
 		else
 		{
-			// Single evaluation of 3D clast/pocket field, smoothly pinched to sharp tips before deposit boundaries:
+			// Unified 3D composite Heightfield-POM + inward rock furrow + direct-light self-shadowing:
 			const bool is_coal = (style_blend < 0.07);
-			const float field = (ore_taper > 0.001) ? EvalOreVeinField(P_pom, coverage, ore_scale, style_blend, ore_seed) : -1.0;
-			const float h_mod = (0.5 - rock_h) * rock_height_bias * 0.11;
-			const float signed_ore = (ore_taper > 0.001)
-				? ((field + h_mod * ore_taper) - (1.0 - coverage * ore_taper))
+			const bool is_noble_metal = (style_blend >= 0.08 && style_blend <= 0.19);
+			const bool is_crystal_ore = (style_blend >= 0.38);
+			const float groove_w = is_noble_metal ? 0.22 : 0.068;
+			const float2 ore_uv_off = float2(ore_seed * 0.37, ore_seed * 0.71);
+			const float2 ore_dx = uv_dx * uv_scale;
+			const float2 ore_dy = uv_dy * uv_scale;
+
+			// Sample smooth macro host height (~4-6 cm bedding grooves/hollows, mip 3.5) so veins follow real stone
+			//	structure without 1 mm stone grit crumpling flat crystal faces or misaligning the furrow:
+			const float rock_h_mac0 = has_disp
+				? (float)material.textures[DISPLACEMENTMAP].SampleLevel(sampler_objectshader, float4(uv0_pre_pom, uv0_pre_pom), 3.5).r
+				: 0.5;
+			const float field_0 = (ore_taper > 0.001) ? EvalOreVeinField(surface.P, coverage, ore_scale, style_blend, ore_seed) : -1.0;
+			const float signed_0 = (ore_taper > 0.001)
+				? ((field_0 + (0.5 - rock_h_mac0) * rock_height_bias * 0.085 * ore_taper) - (1.0 - coverage * ore_taper))
 				: -1.0;
-			// The ore core, and around it single grains that thin out into the host rock, so a deposit grades into
-			//	its rock instead of ending in a cut edge:
-			const float ore_core = smoothstep(0.0, 0.010, signed_ore);
-			const float ore_halo = smoothstep(-0.055, 0.0, signed_ore) * (1.0 - ore_core);
-			const float grain_noise = OreNoise3D(P_pom * 55.0 + float3(ore_seed * 3.1, 7.3, ore_seed * 1.9)) * 0.5 + 0.5;
-			const float grain_cut = 0.80 - 0.26 * ore_halo;
-			const float ore_grain = (ore_halo > 0.02) ? smoothstep(grain_cut, grain_cut + 0.035, grain_noise) : 0.0;
-			const float mask = max(ore_core, ore_grain);
 
-			const float norm_span = 0.108;
-			const float u_crown = saturate(signed_ore / norm_span);
-			const float crown = u_crown > 0.0 ? pow(u_crown, 0.37) : 0.0;
-
-			// Screen-space derivatives of smooth macro crown + world pos (outside inner branches for uniform quad ops):
-			const float crown_dx = ddx_fine(crown);
-			const float crown_dy = ddy_fine(crown);
-			// (the furrow follows the field on the flat face: the field at the parallax-shifted point carries the rock's
-			//	fine height, and its screen derivatives broke the furrow into dots)
-			const float field_flat = (ore_taper > 0.001) ? EvalOreVeinField(surface.P, coverage, ore_scale, style_blend, ore_seed) * ore_taper : 0.0;
-			const float signed_dx = ddx(field_flat);
-			const float signed_dy = ddy(field_flat);
-			const float3 P_dx = ddx_fine(P_pom);
-			const float3 P_dy = ddy_fine(P_pom);
-
-			// Analytic 3D cleavage & hackly fracture facets (exact per-pixel derivatives, zero extra field calls):
-			float facets = 1.0;
-			float3 grad_facets = 0;
-			if (crown > 0.001)
+			[branch]
+			if (ore_taper > 0.001 && deposit_fade > 0.001 && signed_0 > -(groove_w + 0.09))
 			{
-				const float3 f_off = float3(ore_seed * 5.3, ore_seed * 11.7, ore_seed * 17.1);
-				const float freq1 = ore_scale * (is_coal ? 7.4 : 6.4);
-				const float freq2 = ore_scale * (is_coal ? 17.2 : 14.5);
-				const float4 n1g = OreNoise3DGrad(P_pom * freq1 + f_off);
-				const float4 n2g = OreNoise3DGrad(P_pom * freq2 - f_off * 0.73);
-				const float a1 = abs(n1g.x);
-				const float a2 = abs(n2g.x);
-				const float k1 = is_coal ? 1.95 : 1.80;
-				const float k2 = is_coal ? 2.15 : 1.95;
-				const float r1_val = 1.0 - saturate(a1 * k1);
-				const float r2_val = 1.0 - saturate(a2 * k2);
-				const float s1 = n1g.x * rsqrt(n1g.x * n1g.x + 0.0014);
-				const float s2 = n2g.x * rsqrt(n2g.x * n2g.x + 0.0014);
-				const float3 dr1 = (a1 * k1 < 1.0) ? (-k1 * s1 * freq1 * n1g.yzw) : 0;
-				const float3 dr2 = (a2 * k2 < 1.0) ? (-k2 * s2 * freq2 * n2g.yzw) : 0;
+				// 3-point finite difference on the flat face (including spatial deposit taper): exact smooth gradient pointing TOWARD the ore,
+				//	and 1-FMA linear signed field inside the POM & self-shadow loops (zero quad-derivative noise):
+				const float step_m = 0.008;
+				const float step_uv = step_m / meters_per_uv;
+				const float2 uv_px = uv0_pre_pom + float2(step_uv, 0.0);
+				const float2 uv_py = uv0_pre_pom + float2(0.0, step_uv);
+				const float r_mac_px = has_disp ? (float)material.textures[DISPLACEMENTMAP].SampleLevel(sampler_objectshader, float4(uv_px, uv_px), 3.5).r : 0.5;
+				const float r_mac_py = has_disp ? (float)material.textures[DISPLACEMENTMAP].SampleLevel(sampler_objectshader, float4(uv_py, uv_py), 3.5).r : 0.5;
+				float dummy_df_px, dummy_df_py;
+				const float taper_px = EvalOreDepositTaper(ore_edge_raw, uv_px, material.texMulAdd.xy, surface.P + T_unit * step_m, ore_seed, dummy_df_px);
+				const float taper_py = EvalOreDepositTaper(ore_edge_raw, uv_py, material.texMulAdd.xy, surface.P + B_unit * step_m, ore_seed, dummy_df_py);
+				const float signed_px = (EvalOreVeinField(surface.P + T_unit * step_m, coverage, ore_scale, style_blend, ore_seed)
+					+ (0.5 - r_mac_px) * rock_height_bias * 0.085 * taper_px) - (1.0 - coverage * taper_px);
+				const float signed_py = (EvalOreVeinField(surface.P + B_unit * step_m, coverage, ore_scale, style_blend, ore_seed)
+					+ (0.5 - r_mac_py) * rock_height_bias * 0.085 * taper_py) - (1.0 - coverage * taper_py);
+				const float2 grad_s_m = float2(signed_px - signed_0, signed_py - signed_0) / step_m;
+				const float2 grad_s_uv = grad_s_m * meters_per_uv;
 
-				float f_comb = 0.62 * r1_val + 0.38 * r2_val;
-				float3 df_comb = 0.62 * dr1 + 0.38 * dr2;
-				if (is_coal)
+				const float host_pom_uv = (float)material.GetParallaxOcclusionMapping();
+				const float host_relief_m = (has_disp && host_pom_uv > 0.0) ? (host_pom_uv * meters_per_uv) : 0.014;
+				const float rim_clamped = clamp(rim_strength, 0.45, 1.50);
+				const float groove_depth_m = (is_coal ? 0.0075 : (is_noble_metal ? 0.0032 : 0.0080)) * rim_clamped * deposit_fade;
+				const float crystal_amp_m = (is_coal ? 0.0145 : (is_noble_metal ? 0.0065 : 0.0115)) * rim_clamped;
+				const float base_lift_m = (is_coal ? 0.0050 : (is_noble_metal ? 0.0 : 0.0035)) * rim_clamped;
+
+				float pom_fade = pom_fade_dist;
+				if (material.IsParallaxEdgeFade() && material.IsEdgeBevel())
 				{
-					// Blocks along the cleat, each with its own height and tilt, their faces a little hackly:
+					const float2 edge_d = DecodeEdgeDistance(edge_encoded);
+					pom_fade *= smoothstep(0.0, 0.12, min(edge_d.x, edge_d.y));
+				}
+
+				Texture2D<half4> disp_tex = has_disp
+					? material.textures[DISPLACEMENTMAP].GetTexture()
+					: material.textures[SHEENCOLORMAP].GetTexture();
+				Texture2D<half4> sheen_tex = material.textures[SHEENCOLORMAP].GetTexture();
+
+				// Tangent-space view direction matching ParallaxOcclusionMapping_Impl (normalized, seamless handover at g_furrow == 0):
+				const float3 V_tbn = normalize(float3(dot(surface.V, T_unit), dot(surface.V, B_unit), dot(surface.V, N_geom)));
+				const float2 v_uv_per_m = (pom_fade / meters_per_uv) * V_tbn.xy;
+
+				float2 uv_hit = uvsets.xy;
+				float Z_hit = host_relief_m * (1.0 - rock_h);
+				bool pom_updated = false;
+
+				[branch]
+				if (pom_fade > 0.005)
+				{
+					const float band_w = smoothstep(-(groove_w + 0.07), -(groove_w + 0.004), signed_0) * deposit_fade;
+					const float Z_start = -0.012;
+					const float Z_end = host_relief_m + groove_depth_m;
+					const uint N_STEPS = 28u;
+					const float dZ_step = (Z_end - Z_start) / float(N_STEPS);
+
+					float prev_Z = Z_start;
+					float prev_surf = EvalOreCompositeDepth(
+						uv0_pre_pom - Z_start * v_uv_per_m, uv0_pre_pom, signed_0, grad_s_uv,
+						has_disp, disp_tex, sheen_tex, uv_dx, uv_dy, ore_uv_off, uv_scale, ore_dx, ore_dy,
+						host_relief_m, groove_w, groove_depth_m, base_lift_m, crystal_amp_m, is_coal, is_noble_metal,
+						surface.P, T_unit, B_unit, abs(N_geom), meters_per_uv, ore_seed
+					);
+					float cur_Z = Z_start;
+					float cur_surf = prev_surf;
+					bool hit = (prev_Z >= prev_surf);
+
+					[loop]
+					for (uint si = 1u; si <= N_STEPS && !hit; ++si)
+					{
+						cur_Z = Z_start + float(si) * dZ_step;
+						cur_surf = EvalOreCompositeDepth(
+							uv0_pre_pom - cur_Z * v_uv_per_m, uv0_pre_pom, signed_0, grad_s_uv,
+							has_disp, disp_tex, sheen_tex, uv_dx, uv_dy, ore_uv_off, uv_scale, ore_dx, ore_dy,
+							host_relief_m, groove_w, groove_depth_m, base_lift_m, crystal_amp_m, is_coal, is_noble_metal,
+							surface.P, T_unit, B_unit, abs(N_geom), meters_per_uv, ore_seed
+						);
+						if (cur_Z >= cur_surf)
+						{
+							hit = true;
+							break;
+						}
+						prev_Z = cur_Z;
+						prev_surf = cur_surf;
+					}
+
+					if (hit)
+					{
+						const float next_diff = cur_Z - cur_surf;
+						const float prev_diff = prev_surf - prev_Z;
+						const float denom = next_diff + prev_diff;
+						const float weight = (denom > 1e-5) ? saturate(prev_diff / denom) : 0.0;
+						Z_hit = lerp(prev_Z, cur_Z, weight);
+					}
+					else
+					{
+						Z_hit = Z_end;
+					}
+					uv_hit = lerp(uvsets.xy, uv0_pre_pom - Z_hit * v_uv_per_m, band_w);
+					pom_updated = true;
+
+					// 6-step horizon self-shadow raymarch toward the sun (crystal-on-crystal + furrow-lip cast shadows):
+					const float3 L_sun = (float3)GetSunDirection();
+					const float3 L_tbn = float3(dot(L_sun, T_unit), dot(L_sun, B_unit), dot(L_sun, N_geom));
+					[branch]
+					if (L_tbn.z > 0.05)
+					{
+						static const float SHADOW_T[6] = { 0.0018, 0.0038, 0.0068, 0.0108, 0.0158, 0.0220 };
+						const float Lz_safe = max(L_tbn.z, 0.24);
+						const float2 l_uv_dir = L_tbn.xy / meters_per_uv;
+						float occ = 0.0;
+						[unroll]
+						for (uint sk = 0u; sk < 6u; ++sk)
+						{
+							const float tk = SHADOW_T[sk];
+							const float Z_ray_k = Z_hit - tk * Lz_safe;
+							const float2 uv_k = uv_hit + tk * l_uv_dir;
+							const float Z_surf_k = EvalOreCompositeDepth(
+								uv_k, uv0_pre_pom, signed_0, grad_s_uv,
+								has_disp, disp_tex, sheen_tex, uv_dx, uv_dy, ore_uv_off, uv_scale, ore_dx, ore_dy,
+								host_relief_m, groove_w, groove_depth_m, base_lift_m, crystal_amp_m, is_coal, is_noble_metal,
+								surface.P, T_unit, B_unit, abs(N_geom), meters_per_uv, ore_seed
+							);
+							if (Z_surf_k < Z_ray_k)
+							{
+								const float frac_k = float(sk + 1u) * (1.0 / 6.0);
+								occ = max(occ, saturate((Z_ray_k - Z_surf_k) * 185.0 * (1.0 - 0.38 * frac_k)));
+							}
+						}
+						const float shadow_str = is_noble_metal ? 0.42 : 0.80;
+						ore_direct_shadow = (half)(1.0 - shadow_str * occ * pom_fade * saturate(L_tbn.z * 4.0));
+					}
+				}
+
+				const float2 duv_hit = uv_hit - uv0_pre_pom;
+				const float3 P_hit = surface.P + (T_unit * duv_hit.x + B_unit * duv_hit.y) * meters_per_uv;
+				float deposit_fade_hit;
+				const float taper_hit = EvalOreDepositTaper(ore_edge_raw, uv_hit, material.texMulAdd.xy, P_hit, ore_seed, deposit_fade_hit);
+				const float r_mac_hit = has_disp
+					? (float)material.textures[DISPLACEMENTMAP].SampleLevel(sampler_objectshader, float4(uv_hit, uv_hit), 3.5).r
+					: 0.5;
+				const float h_rock_hit = has_disp
+					? (float)disp_tex.SampleGrad(sampler_linear_wrap, uv_hit, uv_dx, uv_dy).r
+					: 0.5;
+				const float field_hit = EvalOreVeinField(P_hit, coverage, ore_scale, style_blend, ore_seed);
+				const float signed_hit = (field_hit + (0.5 - r_mac_hit) * rock_height_bias * 0.085 * taper_hit) - (1.0 - coverage * taper_hit);
+
+				// Re-sample host rock at uv_hit so the rock inside the inward-curved furrow has coherent parallax UVs:
+				const float4 hit_uvsets = float4(uv_hit, uvsets.zw);
+				const float4 uv_dx4 = float4(uv_dx, uv_dx);
+				const float4 uv_dy4 = float4(uv_dy, uv_dy);
+				if (pom_updated)
+				{
+					if (material.textures[BASECOLORMAP].IsValid() && (GetFrame().options & OPTION_BIT_DISABLE_ALBEDO_MAPS) == 0)
+					{
+						half4 base_hit = material.textures[BASECOLORMAP].SampleGrad(sampler_objectshader, hit_uvsets, uv_dx4, uv_dy4);
+						if (material.IsWorldColorNoise())
+						{
+							base_hit.rgb = FlattenTiledColor(material.textures[BASECOLORMAP], sampler_objectshader, hit_uvsets, base_hit.rgb);
+						}
+						surface.baseColor = material.GetBaseColor() * base_hit;
+#ifdef OBJECTSHADER_USE_COLOR
+						surface.baseColor *= input.color;
+#endif
+						if (material.IsWorldColorNoise())
+						{
+							surface.baseColor.rgb = ApplyBlockWorldColorNoise(surface.baseColor.rgb, surface.P);
+						}
+					}
+					if (material.textures[NORMALMAP].IsValid())
+					{
+						half2 bump_hit = material.textures[NORMALMAP].SampleGrad(sampler_objectshader, hit_uvsets, uv_dx4, uv_dy4).rg;
+						surface.bumpColor = half3(bump_hit * 2.0h - 1.0h, 1.0h);
+						surface.bumpColor.g = -surface.bumpColor.g;
+						surface.bumpColor.rg *= material.GetNormalMapStrength();
+					}
+					if (material.textures[SURFACEMAP].IsValid())
+					{
+						surfaceMap = material.textures[SURFACEMAP].SampleGrad(sampler_objectshader, hit_uvsets, uv_dx4, uv_dy4);
+						if (!material.IsUsingSpecularGlossinessWorkflow())
+						{
+							surfaceMap.g *= material.GetRoughness();
+							surfaceMap.b *= material.GetMetalness();
+							surfaceMap.a *= material.GetReflectance();
+						}
+					}
+				}
+
+				// Sample ore albedo + linear height (Alpha), normal, and PBR surface at unwarped planar ore_uv:
+				const float2 ore_uv = uv_hit * uv_scale + ore_uv_off;
+				const float4 ore_uvsets = float4(ore_uv, ore_uv);
+				const float4 ore_dx4 = float4(ore_dx, ore_dx);
+				const float4 ore_dy4 = float4(ore_dy, ore_dy);
+				const half4 ore_rgba = material.textures[SHEENCOLORMAP].SampleGrad(sampler_objectshader, ore_uvsets, ore_dx4, ore_dy4);
+				const half3 ore_col_raw = ore_rgba.rgb;
+				const float h_tex_hit = (float)ore_rgba.a;
+
+				// Physical-meter signed distance border: consistent millimeter/centimeter feathering across all slice slopes,
+				//	interleaving with host stone micro-relief and extending a 1.5-1.9 cm dusty/streaky metallic halo on precious metals:
+				const float inv_grad_m = 1.0 / clamp(length(grad_s_m), 2.5, 22.0);
+				const float d_m = signed_hit * inv_grad_m;
+				const float edge_crag_m = OreNoise3D(P_hit * 28.0 + float3(ore_seed * 2.9, 5.1, ore_seed * 4.3)) * (is_noble_metal ? 0.0048 : 0.0024)
+					+ OreNoise3D(P_hit * 86.0 + float3(ore_seed * 7.1, 1.9, ore_seed * 6.7)) * (is_noble_metal ? 0.0026 : 0.0013)
+					+ OreNoise3D(P_hit * 190.0 + float3(ore_seed * 4.7, 8.3, ore_seed * 2.1)) * (is_noble_metal ? 0.0014 : 0.0006);
+				const float h_gain_m = is_noble_metal ? 0.0055 : (is_crystal_ore ? 0.0052 : 0.0038);
+				const float rock_gain_m = is_noble_metal ? 0.0052 : 0.0044;
+				const float d_edge_m = d_m + edge_crag_m + (h_tex_hit - 0.44) * h_gain_m - (h_rock_hit - 0.50) * rock_gain_m;
+				const float ore_core = smoothstep(
+					is_noble_metal ? -0.0032 : -0.0020,
+					is_noble_metal ? 0.0072 : (is_crystal_ore ? 0.0028 : 0.0048),
+					d_edge_m
+				);
+				const float contact_rim = ore_core * (1.0 - ore_core) * 4.0;
+				float ore_grain = 0.0;
+				half2 sat_bump = 0;
+				if (is_noble_metal && d_edge_m > -0.019 && ore_core < 0.999)
+				{
+					// True 1.5-1.9 cm feathered, streaky & dusty metallic rock-impregnation halo clinging to stone ridges & cracks:
+					const float fringe_t = smoothstep(-0.019, 0.0035, d_edge_m);
+					const float streak_n = saturate(0.48
+						+ 0.68 * OreNoise3D(P_hit * 48.0 + float3(ore_seed * 6.1, 2.7, ore_seed * 3.9))
+						+ 0.48 * OreNoise3D(P_hit * 135.0 + float3(ore_seed * 2.3, 8.1, ore_seed * 7.3)));
+					const float dust_mask = saturate((streak_n - (1.0 - fringe_t) * 0.52) * 1.95);
+					const float rock_catch = 0.52 + 0.58 * h_rock_hit;
+					ore_grain = pow(fringe_t, 1.25) * dust_mask * (0.48 + 0.62 * h_tex_hit) * rock_catch * 0.88 * (1.0 - ore_core) * deposit_fade_hit;
+				}
+				else if (!is_crystal_ore && !is_coal && !is_noble_metal && d_edge_m > -0.011 && ore_core < 0.999)
+				{
+					const float ore_halo = smoothstep(-0.011, 0.001, d_edge_m) * (1.0 - ore_core) * deposit_fade_hit;
+					const float grain_noise = (ore_halo > 0.02)
+						? (OreNoise3D(P_hit * 62.0 + float3(ore_seed * 3.1, 7.3, ore_seed * 1.9)) * 0.5 + 0.5)
+						: 0.0;
+					const float grain_cut = 0.78 - 0.26 * ore_halo;
+					ore_grain = (ore_halo > 0.02) ? smoothstep(grain_cut, grain_cut + 0.045, grain_noise) * 0.85 : 0.0;
+				}
+				const float mask = max(ore_core, ore_grain);
+
+				const float tone_n = OreNoise3D(P_hit * 1.7 + float3(ore_seed * 0.43, 3.1, 7.7));
+#ifdef OBJECTSHADER_USE_COLOR
+				half3 ore_col = ore_col_raw * lerp(1.0h.xxx, input.color.rgb, is_noble_metal ? 0.35h : 0.70h) * (0.93h + 0.14h * (half)tone_n);
+#else
+				half3 ore_col = ore_col_raw * (0.93h + 0.14h * (half)tone_n);
+#endif
+				// Subtle host-stone macro shading transfer (kept minimal on precious metals so dark basalt/slate never dulls gold):
+				if (material.textures[BASECOLORMAP].IsValid())
+				{
+					const half3 host_here = (half3)material.textures[BASECOLORMAP].SampleGrad(sampler_objectshader, hit_uvsets, uv_dx4, uv_dy4).rgb;
+					const half3 host_mean = (half3)material.textures[BASECOLORMAP].SampleLevel(sampler_objectshader, hit_uvsets, 9).rgb;
+					const half3 luma = half3(0.2126h, 0.7152h, 0.0722h);
+					const float shade = (float)dot(host_here, luma) / max((float)dot(host_mean, luma), 0.004);
+					const float shade_exp = is_noble_metal ? 0.08 : (is_coal ? 0.16 : (is_crystal_ore ? 0.22 : 0.35));
+					const float s_lo = is_noble_metal ? 0.88 : 0.72;
+					const float s_hi = is_noble_metal ? 1.15 : 1.28;
+					ore_col *= (half)clamp(pow(shade, shade_exp), s_lo, s_hi);
+				}
+
+				const half2 ore_nrm_map = material.textures[CLEARCOATNORMALMAP].IsValid()
+					? material.textures[CLEARCOATNORMALMAP].SampleGrad(sampler_objectshader, ore_uvsets, ore_dx4, ore_dy4).rg
+					: half2(0.5h, 0.5h);
+				half2 ore_nrm_rg = ore_nrm_map * 2.0h - 1.0h;
+				ore_nrm_rg.g = -ore_nrm_rg.g;
+				half4 ore_surf = material.textures[CLEARCOATMAP].IsValid()
+					? material.textures[CLEARCOATMAP].SampleGrad(sampler_objectshader, ore_uvsets, ore_dx4, ore_dy4)
+					: half4(1.0h, 0.4h, 0.0h, 0.06h);
+
+				// Coal-specific 3D cleat blocks & hackly shading (other ores keep their own planar crystal facets!):
+				float coal_facets = 1.0;
+				float3 coal_grad = 0;
+				if (is_coal && mask > 0.001)
+				{
 					float3 grad_blk;
-					const float blk = CoalCleatBlocks(P_pom, ore_seed, abs(N_geom), grad_blk);
-					//	(and over it a fine hackly fracture of a few millimeters, upright like the cleat)
-					//	(gentle and fading out with distance: steeper it caught the sun in white streaks)
-					const float3 hk_p = P_pom * float3(90.0, 30.0, 90.0) + f_off;
+					const float blk = CoalCleatBlocks(P_hit, ore_seed, abs(N_geom), grad_blk);
+					const float3 f_off = float3(ore_seed * 5.3, ore_seed * 11.7, ore_seed * 17.1);
+					const float3 hk_p = P_hit * float3(90.0, 30.0, 90.0) + f_off;
 					const float4 hk = OreNoise3DGrad(hk_p);
 					const float hk_fade = saturate((6.0 - dist) * 0.25);
 					const float hk_val = 1.0 - saturate(abs(hk.x) * 1.6);
-					const float3 hk_d = (abs(hk.x) * 1.6 < 1.0) ? (-1.6 * sign(hk.x) * hk.yzw * float3(90.0, 30.0, 90.0) * 0.35 * hk_fade) : 0;
-					f_comb = 0.70 * blk + 0.12 * hk_val + 0.10 * r2_val + 0.08 * r1_val;
-					df_comb = 0.70 * grad_blk + 0.12 * hk_d + 0.10 * dr2 + 0.08 * dr1;
+					const float3 hk_d = (abs(hk.x) * 1.6 < 1.0) ? (-1.6 * sign(hk.x) * hk.yzw * float3(90.0, 30.0, 90.0) * 0.32 * hk_fade) : 0;
+					coal_facets = 0.16 + 0.84 * (0.76 * blk + 0.24 * hk_val);
+					coal_grad = 0.84 * (0.76 * grad_blk + 0.24 * hk_d);
+
+					const float facets01 = saturate(coal_facets);
+					ore_col *= (half)(0.26 + 1.32 * facets01 * sqrt(facets01));
+					ore_surf.g = clamp((half)lerp(0.92, 0.56, saturate(coal_facets * 1.2)), 0.54h, 0.95h);
+					ore_surf.a = clamp(ore_surf.a, 0.052h, 0.090h);
 				}
-				//	(the other ores show the crystal faces of their own texture; a strong fracture relief here crumpled them
-				//	like paper in the sun)
-				const float facet_amp = is_coal ? 0.86 : 0.16;
-				facets = (1.0 - facet_amp) + facet_amp * f_comb;
-				grad_facets = facet_amp * df_comb;
-			}
-			const float h_ore = crown * facets;
 
-			// Lightweight protruding UV parallax shift along view tangent:
-			const float ore_par_fade = saturate((10.0 - dist) * (1.0 / 4.0));
-			const float VdotN = max(dot(surface.V, N_geom), 0.45);
-			const float3 V_tan = surface.V - N_geom * dot(surface.V, N_geom);
-			const float3 shift_w = V_tan * (h_ore * (is_coal ? 0.026 : 0.012) * rim_strength * ore_par_fade / VdotN);
-			const float2 ore_par_uv = float2(dot(shift_w, T_unit), dot(shift_w, B_unit)) / meters_per_uv;
-
-			const float2 uv_warp = float2(
-				OreNoise3D(P_pom * 1.7 + float3(ore_seed * 0.43, 3.1, 7.7)),
-				OreNoise3D(P_pom * 1.7 + float3(5.9, ore_seed * 0.61, 2.3))
-			);
-			const float2 ore_uv = (uvsets.xy + ore_par_uv) * uv_scale + float2(ore_seed * 0.37, ore_seed * 0.71) + (is_coal ? 0.06 : 0.14) * uv_warp;
-			const float4 ore_uvsets = float4(ore_uv, ore_uv);
-
-			const half3 ore_col_raw = material.textures[SHEENCOLORMAP].Sample(sampler_objectshader, ore_uvsets).rgb;
-#ifdef OBJECTSHADER_USE_COLOR
-			half3 ore_col = ore_col_raw * lerp(1.0h.xxx, input.color.rgb, 0.70h) * (0.90h + 0.20h * (half)uv_warp.x);
-#else
-			half3 ore_col = ore_col_raw * (0.90h + 0.20h * (half)uv_warp.x);
-#endif
-			// The shading baked into the host carries its structure (joints, bedding grooves, ledges, fracture faces):
-			//	the ore takes it over as the brightness of the host here against its mean over about half a meter.
-			if (material.textures[BASECOLORMAP].IsValid())
-			{
-				const half3 host_here = (half3)material.textures[BASECOLORMAP].Sample(sampler_objectshader, uvsets).rgb;
-				const half3 host_mean = (half3)material.textures[BASECOLORMAP].SampleLevel(sampler_objectshader, uvsets, 9).rgb;
-				const half3 luma = half3(0.2126h, 0.7152h, 0.0722h);
-				const float shade = (float)dot(host_here, luma) / max((float)dot(host_mean, luma), 0.004);
-				//	(only partly, so the ore's own surface stays clear; coal, standing proud, hardly)
-				ore_col *= (half)clamp(pow(shade, is_coal ? 0.20 : 0.45), 0.65, 1.35);
-			}
-			const half2 ore_nrm_map = material.textures[CLEARCOATNORMALMAP].IsValid()
-				? material.textures[CLEARCOATNORMALMAP].Sample(sampler_objectshader, ore_uvsets).rg
-				: half2(0.5, 0.5);
-			half2 ore_nrm_rg = ore_nrm_map * 2.0h - 1.0h;
-			ore_nrm_rg.g = -ore_nrm_rg.g;
-			half4 ore_surf = material.textures[CLEARCOATMAP].IsValid()
-				? material.textures[CLEARCOATMAP].Sample(sampler_objectshader, ore_uvsets)
-				: half4(1.0h, 0.4h, 0.0h, 0.06h);
-
-			if (is_coal)
-			{
-				// Visible dry-charcoal crag highlights vs deep soot cleat crevices + coarse matte-satin roughness:
-				const float facets01 = saturate(facets);
-				ore_col *= (half)(0.22 + 1.40 * facets01 * sqrt(facets01));
-				//	(the block faces of bright coal are satin, the joints dull)
-				ore_surf.g = clamp((half)lerp(0.92, 0.58, saturate(facets * 1.2)), 0.55h, 0.95h);
-				ore_surf.a = clamp(ore_surf.a, 0.052h, 0.090h);
-			}
-
-			half2 ore_macro_bump = 0;
-			const float nrm_str = (float)material.GetNormalMapStrength();
-			if (nrm_str > 0 && rim_strength > 0 && (crown > 0.001 || abs(crown_dx) + abs(crown_dy) > 1e-5))
-			{
-				const float3 r1 = cross(P_dy, N_geom);
-				const float3 r2 = cross(N_geom, P_dx);
-				const float det = dot(P_dx, r1);
-				float3 grad_crown = 0;
-				if (abs(det) > 1e-12)
-				{
-					grad_crown = (crown_dx * r1 + crown_dy * r2) / det;
-				}
-				const float3 grad_h = grad_crown * facets + crown * grad_facets;
-				const float relief_gain = (is_coal ? 0.085 : 0.060) * rim_strength;
-				float2 slope = float2(-dot(grad_h, T_unit), -dot(grad_h, B_unit)) * relief_gain;
-				const float slope_len = length(slope);
-				const float max_slope = is_coal ? 2.60 : 2.00;
-				if (slope_len > max_slope)
-				{
-					slope *= max_slope / slope_len;
-				}
+				const float nrm_str = (float)material.GetNormalMapStrength();
 				const float dist_fade = saturate(1.0 - max(dist - 18.0, 0.0) * 0.04);
-				ore_macro_bump = half2((half)(slope.x * dist_fade), (half)(slope.y * dist_fade));
-			}
 
-			// The rock rolls down into a deep furrow around every deposit, so the ore lies in a groove of its own: the
-			//	normals of the rock outside the ore bend in toward it over the outer band of the field.
-			half2 groove_bump = 0;
-			const float groove_w = 0.085;
-			if (nrm_str > 0 && signed_ore < 0.0 && signed_ore > -groove_w)
-			{
-				const float3 r1 = cross(P_dy, N_geom);
-				const float3 r2 = cross(N_geom, P_dx);
-				const float det = dot(P_dx, r1);
-				if (abs(det) > 1e-12)
+				// 1. Outward-domed ore rim normal + 3D mineral-lip contact bevel (disabled on flush noble-metal seams so thin veins never puff into sausages):
+				half2 ore_macro_bump = 0;
+				const float crown_w = is_noble_metal ? 0.055 : 0.090;
+				const float u_c_hit = saturate(signed_hit / crown_w);
+				if (!is_noble_metal && nrm_str > 0 && rim_strength > 0 && mask > 0.001)
 				{
-					const float3 grad_s = (signed_dx * r1 + signed_dy * r2) / det;
-					const float u = -signed_ore / groove_w; // 0 at the ore, 1 where the furrow begins
-					// depth (1 - u)^2, so its slope 2 (1 - u) is steepest at the ore's edge
-					const float3 grad_h = grad_s * (2.0 * (1.0 - u) / groove_w) * 0.055;
-					float2 slope = float2(-dot(grad_h, T_unit), -dot(grad_h, B_unit));
-					const float len_s = length(slope);
-					if (len_s > 2.2)
-						slope *= 2.2 / len_s;
-					const float dist_fade = saturate(1.0 - max(dist - 18.0, 0.0) * 0.04);
-					groove_bump = (half2)(slope * dist_fade);
+					const float dcrown_du = (u_c_hit < 1.0) ? ((1.0 - u_c_hit) * (1.30 + 1.05 * u_c_hit)) : 0.0;
+					float2 c_slope = -grad_s_m * ((dcrown_du / crown_w) * (base_lift_m + 0.5 * crystal_amp_m) * 0.95);
+					const float grad_len = max(length(grad_s_m), 1e-4);
+					c_slope += (-grad_s_m / grad_len) * (contact_rim * 0.70 * rim_clamped);
+					if (is_coal)
+					{
+						c_slope += float2(-dot(coal_grad, T_unit), -dot(coal_grad, B_unit)) * (0.075 * rim_clamped);
+					}
+					const float c_len = length(c_slope);
+					const float c_max = is_coal ? 2.40 : 1.45;
+					if (c_len > c_max)
+					{
+						c_slope *= c_max / c_len;
+					}
+					ore_macro_bump = (half2)(c_slope * dist_fade);
 				}
-			}
-			const float edge_t = smoothstep(-0.024, 0.0, signed_ore);
-			const float groove_t = smoothstep(-groove_w, 0.0, signed_ore);
-			const float outer_ao = (1.0 - (is_coal ? 0.72 : 0.64) * rim_strength * (edge_t > 0.0 ? pow(edge_t, 1.55) : 0.0) * (1.0 - mask))
-				* (1.0 - 0.62 * groove_t * groove_t * (1.0 - mask));
-			const float inner_ao = is_coal ? lerp(0.48, 1.05, saturate(facets * 1.12)) : lerp(0.66, 1.05, saturate(facets * 1.10));
-			const float depth_ao = lerp(outer_ao, inner_ao, mask);
 
-			if ((GetFrame().options & OPTION_BIT_DISABLE_ALBEDO_MAPS) == 0)
-			{
-				if (edge_t > 0.001 && mask < 0.999)
+				// 2. Rock-fracture-modulated inward host cleft around the vein (fades cleanly to 0 at deposit borders):
+				const float cleft_w = is_noble_metal ? 0.065 : groove_w;
+				half2 groove_bump = 0;
+				if (nrm_str > 0 && signed_hit < 0.0 && signed_hit > -cleft_w && deposit_fade_hit > 0.001)
 				{
-					// Recessed fracture-seam shadow/staining right at the mineral-host contact so inclusions sit inside the rock:
-					const half stain = (half)((is_coal ? 0.34 : 0.20) * edge_t * edge_t * (1.0 - mask));
-					surface.baseColor.rgb *= (1.0h - stain);
+					const float u_g = -signed_hit / cleft_w;
+					const float rock_give_hit = 0.68 + 0.64 * (1.0 - h_rock_hit);
+					float2 g_slope = grad_s_m * ((2.0 * groove_depth_m * (1.0 - u_g) / cleft_w) * 1.15 * rock_give_hit * deposit_fade_hit);
+					const float g_len = length(g_slope);
+					if (g_len > 1.35)
+					{
+						g_slope *= 1.35 / g_len;
+					}
+					groove_bump = (half2)(g_slope * dist_fade);
 				}
-				surface.baseColor.rgb = lerp(surface.baseColor.rgb, ore_col, (half)mask);
-			}
-			if (nrm_str > 0)
-			{
-				// The relief of the host runs on through the ore (its beds, steps and fracture faces), less than the
-				//	mineral's own surface, which stands out clearly; coal stands proud of the rock and keeps little of it:
-				const half rock_carry = is_coal ? 0.25h : 0.28h;
-				const half ore_nrm_scale = is_coal ? min((half)(nrm_str * 0.90), 1.40h) : min((half)(nrm_str * 0.95), 1.40h);
-				const half2 rock_nrm = surface.bumpColor.rg;
-				const half2 mineral_nrm = rock_nrm * rock_carry + ore_nrm_rg * ore_nrm_scale;
-				surface.bumpColor.rg = lerp(rock_nrm, mineral_nrm, (half)mask) + ore_macro_bump + groove_bump * (half)(1.0 - mask);
-				surface.bumpColor.b = 1.0h;
-			}
-			const half host_occlusion = surfaceMap.r;
-			surfaceMap = lerp(surfaceMap, ore_surf, (half)mask);
-			surfaceMap.r = lerp(host_occlusion, host_occlusion * ore_surf.r, (half)mask);
-			surface.occlusion *= (half)saturate(depth_ao);
 
+				const float edge_t = smoothstep(-0.024, 0.0, signed_hit);
+				const float groove_t = smoothstep(-cleft_w, 0.0, signed_hit);
+				const float outer_ao = (1.0 - (is_coal ? 0.62 : (is_noble_metal ? 0.22 : 0.52)) * rim_clamped * deposit_fade_hit * (edge_t > 0.0 ? pow(edge_t, 1.5) : 0.0) * (1.0 - mask))
+					* (1.0 - (is_noble_metal ? 0.18 : 0.45) * deposit_fade_hit * groove_t * groove_t * (1.0 - mask));
+				const float inner_ao = is_coal
+					? lerp(0.46, 1.05, saturate(coal_facets * 1.12))
+					: (is_noble_metal ? lerp(0.84, 1.05, saturate(h_tex_hit)) : lerp(0.54, 1.06, saturate(h_tex_hit)));
+				const float contact_crevice = contact_rim * (0.32 + 0.36 * (1.0 - h_tex_hit));
+				const float depth_ao = lerp(outer_ao, inner_ao, mask) * (1.0 - (is_noble_metal ? 0.08 : 0.28) * contact_crevice);
+				ore_surf.g = saturate(ore_surf.g + (half)((is_noble_metal ? 0.06 : 0.15) * contact_crevice));
+
+				if ((GetFrame().options & OPTION_BIT_DISABLE_ALBEDO_MAPS) == 0)
+				{
+					if (edge_t > 0.001 && mask < 0.999)
+					{
+						const half stain = (half)((is_coal ? 0.26 : (is_noble_metal ? 0.06 : 0.16)) * deposit_fade_hit * edge_t * edge_t * (1.0 - mask));
+						surface.baseColor.rgb *= (1.0h - stain);
+					}
+					surface.baseColor.rgb = lerp(surface.baseColor.rgb, ore_col, (half)mask);
+				}
+				if (nrm_str > 0)
+				{
+					const half rock_carry = is_noble_metal
+						? lerp(0.72h, 0.28h, (half)ore_core)
+						: (is_coal ? 0.18h : (is_crystal_ore ? 0.08h : lerp(0.55h, 0.20h, (half)ore_core)));
+					const half ore_nrm_scale = is_noble_metal ? min((half)(nrm_str * 1.18), 1.60h) : min((half)(nrm_str * 1.15), 1.65h);
+					const half2 rock_nrm = surface.bumpColor.rg;
+					const half2 rock_furrow_nrm = rock_nrm + groove_bump;
+					const half2 mineral_nrm = rock_nrm * rock_carry + ore_nrm_rg * ore_nrm_scale + ore_macro_bump + sat_bump;
+					surface.bumpColor.rg = lerp(rock_furrow_nrm, mineral_nrm, (half)mask);
+					surface.bumpColor.b = 1.0h;
+				}
+				const half host_occlusion = surfaceMap.r;
+				surfaceMap = lerp(surfaceMap, ore_surf, (half)mask);
+				surfaceMap.r = lerp(host_occlusion, host_occlusion * ore_surf.r, (half)mask);
+				surface.occlusion *= (half)saturate(depth_ao);
+
+				if (is_noble_metal && mask > 0.001)
+				{
+					ore_noble_mask = (half)(mask * saturate((ore_surf.b - 0.50h) * 2.2h));
+					ore_noble_f0 = ore_col;
+					if (sparkle_strength > 0 && mask > 0.15)
+					{
+						const half sp = OreSparkle(P_hit * 1.35, surface.V, ore_seed);
+						ore_noble_glint = (half)(sparkle_strength * mask * saturate(h_tex_hit * 1.4)) * sp;
+					}
+				}
 #ifdef OBJECTSHADER_USE_EMISSIVE
-			if (sparkle_strength > 0 && mask > 0.15)
-			{
-				const half sp = OreSparkle(P_pom + shift_w, surface.V, ore_seed);
-				surface.emissiveColor += ore_col * ((half)(sparkle_strength * mask) * sp);
-			}
+				else if (sparkle_strength > 0 && mask > 0.15)
+				{
+					const half sp = OreSparkle(P_hit, surface.V, ore_seed);
+					surface.emissiveColor += ore_col * ((half)(sparkle_strength * mask) * sp * ore_direct_shadow);
+				}
 #endif // OBJECTSHADER_USE_EMISSIVE
+			}
 		}
 	}
 #endif // !PREPASS && !WATER && !TRANSPARENT && !ENVMAPRENDERING && !SHEEN && !CLEARCOAT && !ANISOTROPIC && !CARTOON && !TERRAINBLENDED && !PLANARREFLECTION && !INTERIORMAPPING && !UNLIT && OBJECTSHADER_USE_UVSETS && OBJECTSHADER_USE_TANGENT
@@ -2852,11 +3165,19 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 
 #if !defined(WATER) && !defined(PREPASS) && !defined(DEPTHONLY)
 	{
-		// Geometric specular AA: widen roughness on sub-pixel chamfers and distant block edges to eliminate shimmer:
+		// Geometric specular AA: widen roughness on sub-pixel chamfers and distant block edges to eliminate shimmer
+		//	(kept tight on noble-metal mirror facets so crystalline metallic gleam is not blurred into matte sand):
 		const float3 dndu = ddx_coarse(surface.N);
 		const float3 dndv = ddy_coarse(surface.N);
 		const float variance = dot(dndu, dndu) + dot(dndv, dndv);
-		const float kernelRoughness2 = min(2.0 * variance, 0.18);
+		float max_aa_var = 0.18;
+#if !defined(TRANSPARENT) && !defined(ENVMAPRENDERING) && !defined(SHEEN) && !defined(CLEARCOAT) && !defined(ANISOTROPIC) && !defined(CARTOON) && !defined(TERRAINBLENDED) && !defined(PLANARREFLECTION) && !defined(INTERIORMAPPING) && !defined(UNLIT) && defined(OBJECTSHADER_USE_UVSETS) && defined(OBJECTSHADER_USE_TANGENT)
+		if (ore_noble_mask > 0.05h)
+		{
+			max_aa_var = 0.025;
+		}
+#endif
+		const float kernelRoughness2 = min(2.0 * variance, max_aa_var);
 		surface.roughness = (half)sqrt(saturate((float)surface.roughness * (float)surface.roughness + kernelRoughness2));
 	}
 #endif
@@ -3304,6 +3625,13 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 #endif // OBJECTSHADER_USE_COMMON
 	TiledLighting(surface, lighting, flat_tile_index, camera);
 #ifdef OBJECTSHADER_USE_COMMON
+#if !defined(PREPASS) && !defined(WATER) && !defined(TRANSPARENT) && !defined(ENVMAPRENDERING) && !defined(SHEEN) && !defined(CLEARCOAT) && !defined(ANISOTROPIC) && !defined(CARTOON) && !defined(TERRAINBLENDED) && !defined(PLANARREFLECTION) && !defined(INTERIORMAPPING) && !defined(UNLIT) && defined(OBJECTSHADER_USE_UVSETS) && defined(OBJECTSHADER_USE_TANGENT)
+	if (ore_direct_shadow < 0.999h)
+	{
+		lighting.direct.diffuse = diffuse_before_lights + (lighting.direct.diffuse - diffuse_before_lights) * ore_direct_shadow;
+		lighting.direct.specular *= ore_direct_shadow;
+	}
+#endif // !PREPASS && !WATER && ...
 	// The points on the snow flash with the light that falls on it:
 	lighting.direct.specular += snow_glitter * lighting.direct.diffuse;
 
@@ -3358,6 +3686,36 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 		const half3 direct_rad = lighting.direct.diffuse * (1.0h / PI);
 		const half3 gem_incident = direct_rad + sky_rad + half3(0.010h, 0.013h, 0.018h);
 		lighting.direct.specular += ore_gem_fire_unit * gem_incident * (1.0h - surface.F * 0.50h);
+	}
+	[branch]
+	if (ore_noble_mask > 0.001h)
+	{
+		// True directional metallic environment reflection (R = reflect(-V, N)) + high-contrast sun facet flashes
+		//	for native Gold, Silver, and Platinum nuggets (NO flat diffuse flood; downward facets stay deep bronze/gunmetal
+		//	while sky- & sun-aligned facets blaze with crisp metallic brilliance):
+		const float3 R_m = reflect(-surface.V, surface.N);
+		const float up_refl = saturate(R_m.y * 1.20 + 0.20);
+		const float hor_refl = pow(1.0 - abs(R_m.y), 2.6);
+		const half3 f0_m = ore_noble_f0;
+		const half3 f0_deep = f0_m * f0_m;
+		const half3 sun_irrad = lighting.direct.diffuse * (1.0h / PI);
+		const half3 sky_unocc = GetZenithColor() * 0.55h + GetHorizonColor() * 0.55h + lighting.indirect.diffuse * GetGIBoost();
+		const half3 sky_base = sky_unocc * lerp(1.0h, surface.occlusion, 0.60h);
+		const half3 env_metal = f0_m * sky_base * (half)(0.16 + 1.48 * up_refl + 0.85 * hor_refl)
+			+ f0_deep * (sun_irrad * 0.20h + sky_base * 0.22h) * (half)(1.0 - up_refl * 0.65);
+		lighting.indirect.specular = lerp(lighting.indirect.specular, max(lighting.indirect.specular, env_metal), ore_noble_mask);
+
+		const float3 L_s = normalize((float3)GetSunDirection());
+		const float3 H_s = normalize(L_s + surface.V);
+		const float NdotH = saturate(dot(surface.N, H_s));
+		const float NdotL_facet = saturate(dot(surface.N, L_s));
+		const float facet_flash = (pow(NdotH, 9.0) * 0.85 + pow(NdotH, 46.0) * 4.20 + pow(NdotH, 200.0) * 11.0) * NdotL_facet;
+		const half3 flash_col = lerp(f0_m, half3(1.0h, 0.99h, 0.94h), (half)saturate(pow(NdotH, 48.0) * 0.72));
+		lighting.direct.specular += flash_col * (sun_irrad + sky_base * 0.28h) * (half)facet_flash * ore_noble_mask * ore_direct_shadow;
+		if (ore_noble_glint > 0.001h)
+		{
+			lighting.direct.specular += lerp(f0_m, half3(1.0h, 0.99h, 0.95h), 0.60h) * (sun_irrad + sky_base * 0.45h) * (ore_noble_glint * 3.4h) * ore_direct_shadow;
+		}
 	}
 #endif // !PREPASS && !WATER && ...
 
