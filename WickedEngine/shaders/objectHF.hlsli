@@ -2489,9 +2489,12 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 					pom_fade *= smoothstep(0.0, 0.12, min(edge_d.x, edge_d.y));
 				}
 
-				Texture2D<half4> disp_tex = has_disp
-					? material.textures[DISPLACEMENTMAP].GetTexture()
-					: material.textures[SHEENCOLORMAP].GetTexture();
+				// Pick the descriptor, not the texture: the SPIR-V backend of DXC can't select between two texture handles
+				//	with ?: ("casting to type 'Texture2D<...>' unimplemented"):
+				const int disp_tex_descriptor = has_disp
+					? material.textures[DISPLACEMENTMAP].texture_descriptor
+					: material.textures[SHEENCOLORMAP].texture_descriptor;
+				Texture2D<half4> disp_tex = bindless_textures_half4[MakeUniformResourceIndex(disp_tex_descriptor)];
 				Texture2D<half4> sheen_tex = material.textures[SHEENCOLORMAP].GetTexture();
 
 				// Tangent-space view direction matching ParallaxOcclusionMapping_Impl (normalized, seamless handover at g_furrow == 0):
