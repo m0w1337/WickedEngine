@@ -3330,7 +3330,7 @@ void RenderMeshes(
 					variant.bits.renderpass = renderPass;
 					if (renderPass == RENDERPASS_MAIN)
 					{
-						variant.bits.shadertype = material.shaderType;
+						variant.bits.shadertype = material.GetRenderShaderType();
 					}
 					variant.bits.blendmode = material.GetBlendMode();
 					variant.bits.cullmode = (mesh.IsDoubleSided() || material.IsDoubleSided() || (shadowRendering && mesh.IsDoubleSidedShadow())) ? (uint32_t)CullMode::NONE : (uint32_t)CullMode::BACK;

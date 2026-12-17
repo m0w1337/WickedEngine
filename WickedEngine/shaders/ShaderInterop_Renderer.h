@@ -121,6 +121,8 @@ enum SHADERTYPE
 	SHADERTYPE_PBR_CLOTH_CLEARCOAT,
 	SHADERTYPE_PBR_TERRAINBLENDED,
 	SHADERTYPE_INTERIORMAPPING,
+	SHADERTYPE_PBR_ORE,
+	SHADERTYPE_PBR_ORE_PARALLAXOCCLUSIONMAPPING,
 	SHADERTYPE_COUNT
 };
 #endif // __cplusplus
@@ -537,7 +539,7 @@ static_assert(sizeof(ShaderMaterial) == 384);
 inline static const ShaderMaterial shader_material_null = ShaderMaterial::get_null();
 #endif // __cplusplus
 
-static const uint SHADERTYPE_BIN_COUNT = 12;
+static const uint SHADERTYPE_BIN_COUNT = 14;
 
 struct PrimitiveVisibilityTile
 {

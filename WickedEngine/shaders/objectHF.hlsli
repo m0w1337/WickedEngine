@@ -1806,6 +1806,13 @@ inline half4 EvalOreGemInternalFire(float3 V, float3 N_crown, float3 Npav_exit, 
 #define APPEND_COVERAGE_OUTPUT , out uint coverage : SV_Coverage
 #endif // DISABLE_ALPHATEST
 
+// The procedural ore veins over host rock (MaterialComponent::ORE_OVERLAY) are only compiled into the ore variants of the
+//	opaque PBR shaders (SHADERTYPE_PBR_ORE, SHADERTYPE_PBR_ORE_PARALLAXOCCLUSIONMAPPING): they are by far the largest part of
+//	this shader, and in every other variant they made it slow to compile and heavy in registers for all objects.
+#if defined(ORE_OVERLAY) && !defined(PREPASS) && !defined(WATER) && !defined(TRANSPARENT) && !defined(ENVMAPRENDERING) && !defined(SHEEN) && !defined(CLEARCOAT) && !defined(ANISOTROPIC) && !defined(CARTOON) && !defined(TERRAINBLENDED) && !defined(PLANARREFLECTION) && !defined(INTERIORMAPPING) && !defined(UNLIT) && defined(OBJECTSHADER_USE_UVSETS) && defined(OBJECTSHADER_USE_TANGENT)
+#define OBJECTSHADER_ORE_OVERLAY
+#endif
+
 #ifdef EARLY_DEPTH_STENCIL
 [earlydepthstencil]
 #endif // EARLY_DEPTH_STENCIL
@@ -2157,7 +2164,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 		surfaceMap.a *= material.GetReflectance();
 	}
 
-#if !defined(PREPASS) && !defined(WATER) && !defined(TRANSPARENT) && !defined(ENVMAPRENDERING) && !defined(SHEEN) && !defined(CLEARCOAT) && !defined(ANISOTROPIC) && !defined(CARTOON) && !defined(TERRAINBLENDED) && !defined(PLANARREFLECTION) && !defined(INTERIORMAPPING) && !defined(UNLIT) && defined(OBJECTSHADER_USE_UVSETS) && defined(OBJECTSHADER_USE_TANGENT)
+#ifdef OBJECTSHADER_ORE_OVERLAY
 	half3 ore_gem_fire_unit = 0;
 	half ore_direct_shadow = 1.0h;
 	half3 ore_noble_f0 = 0;
@@ -2565,14 +2572,17 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 					[branch]
 					if (L_tbn.z > 0.05)
 					{
-						static const float SHADOW_T[6] = { 0.0018, 0.0038, 0.0068, 0.0108, 0.0158, 0.0220 };
 						const float Lz_safe = max(L_tbn.z, 0.24);
 						const float2 l_uv_dir = L_tbn.xy / meters_per_uv;
 						float occ = 0.0;
-						[unroll]
-						for (uint sk = 0u; sk < 6u; ++sk)
+						// (a loop, not unrolled: each step inlines the whole relief, six copies made the shader several times
+						//	larger and minutes slower to compile. The steps 1.8, 3.8, 6.8, 10.8, 15.8 and 22 mm come from a
+						//	formula, a table indexed in a loop would go to slow memory. Once the shadow is full it stops.)
+						[loop]
+						for (uint sk = 0u; sk < 6u && occ < 1.0; ++sk)
 						{
-							const float tk = SHADOW_T[sk];
+							const float sk_f = float(sk);
+							const float tk = 0.0018 + sk_f * (0.0015 + 0.0005 * sk_f) + (sk == 5u ? 0.0002 : 0.0);
 							const float Z_ray_k = Z_hit - tk * Lz_safe;
 							const float2 uv_k = uv_hit + tk * l_uv_dir;
 							const float Z_surf_k = EvalOreCompositeDepth(
@@ -2844,7 +2854,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 			}
 		}
 	}
-#endif // !PREPASS && !WATER && !TRANSPARENT && !ENVMAPRENDERING && !SHEEN && !CLEARCOAT && !ANISOTROPIC && !CARTOON && !TERRAINBLENDED && !PLANARREFLECTION && !INTERIORMAPPING && !UNLIT && OBJECTSHADER_USE_UVSETS && OBJECTSHADER_USE_TANGENT
+#endif // OBJECTSHADER_ORE_OVERLAY
 
 #ifdef TILEDFORWARD
 	const uint flat_tile_index = GetFlatTileIndex(pixel, camera);
@@ -3174,7 +3184,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 		const float3 dndv = ddy_coarse(surface.N);
 		const float variance = dot(dndu, dndu) + dot(dndv, dndv);
 		float max_aa_var = 0.18;
-#if !defined(TRANSPARENT) && !defined(ENVMAPRENDERING) && !defined(SHEEN) && !defined(CLEARCOAT) && !defined(ANISOTROPIC) && !defined(CARTOON) && !defined(TERRAINBLENDED) && !defined(PLANARREFLECTION) && !defined(INTERIORMAPPING) && !defined(UNLIT) && defined(OBJECTSHADER_USE_UVSETS) && defined(OBJECTSHADER_USE_TANGENT)
+#ifdef OBJECTSHADER_ORE_OVERLAY
 		if (ore_noble_mask > 0.05h)
 		{
 			max_aa_var = 0.025;
@@ -3628,13 +3638,13 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 #endif // OBJECTSHADER_USE_COMMON
 	TiledLighting(surface, lighting, flat_tile_index, camera);
 #ifdef OBJECTSHADER_USE_COMMON
-#if !defined(PREPASS) && !defined(WATER) && !defined(TRANSPARENT) && !defined(ENVMAPRENDERING) && !defined(SHEEN) && !defined(CLEARCOAT) && !defined(ANISOTROPIC) && !defined(CARTOON) && !defined(TERRAINBLENDED) && !defined(PLANARREFLECTION) && !defined(INTERIORMAPPING) && !defined(UNLIT) && defined(OBJECTSHADER_USE_UVSETS) && defined(OBJECTSHADER_USE_TANGENT)
+#ifdef OBJECTSHADER_ORE_OVERLAY
 	if (ore_direct_shadow < 0.999h)
 	{
 		lighting.direct.diffuse = diffuse_before_lights + (lighting.direct.diffuse - diffuse_before_lights) * ore_direct_shadow;
 		lighting.direct.specular *= ore_direct_shadow;
 	}
-#endif // !PREPASS && !WATER && ...
+#endif // OBJECTSHADER_ORE_OVERLAY
 	// The points on the snow flash with the light that falls on it:
 	lighting.direct.specular += snow_glitter * lighting.direct.diffuse;
 
@@ -3679,7 +3689,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 #endif // ENVMAPRENDERING
 #endif // WATER
 
-#if !defined(PREPASS) && !defined(WATER) && !defined(TRANSPARENT) && !defined(ENVMAPRENDERING) && !defined(SHEEN) && !defined(CLEARCOAT) && !defined(ANISOTROPIC) && !defined(CARTOON) && !defined(TERRAINBLENDED) && !defined(PLANARREFLECTION) && !defined(INTERIORMAPPING) && !defined(UNLIT) && defined(OBJECTSHADER_USE_UVSETS) && defined(OBJECTSHADER_USE_TANGENT)
+#ifdef OBJECTSHADER_ORE_OVERLAY
 	[branch]
 	if (any(ore_gem_fire_unit))
 	{
@@ -3720,7 +3730,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 			lighting.direct.specular += lerp(f0_m, half3(1.0h, 0.99h, 0.95h), 0.60h) * (sun_irrad + sky_base * 0.45h) * (ore_noble_glint * 3.4h) * ore_direct_shadow;
 		}
 	}
-#endif // !PREPASS && !WATER && ...
+#endif // OBJECTSHADER_ORE_OVERLAY
 
 #if defined(TRANSPARENT) && defined(CLEARCOAT) && !defined(PREPASS) && !defined(ENVMAPRENDERING)
 	[branch]

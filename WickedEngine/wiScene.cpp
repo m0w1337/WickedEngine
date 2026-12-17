@@ -4107,7 +4107,7 @@ namespace wi::scene
 						mesh.mesh_blend_request = true;
 					}
 
-					sort_bits.bits.shadertype |= 1 << material->shaderType;
+					sort_bits.bits.shadertype |= 1 << material->GetRenderShaderType();
 					sort_bits.bits.blendmode |= 1 << material->GetBlendMode();
 					sort_bits.bits.doublesided |= material->IsDoubleSided();
 					sort_bits.bits.alphatest |= material->IsAlphaTestEnabled();

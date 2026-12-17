@@ -166,6 +166,10 @@ namespace wi::scene
 			SHADERTYPE_PBR_CLOTH_CLEARCOAT,
 			SHADERTYPE_PBR_TERRAINBLENDED,
 			SHADERTYPE_INTERIORMAPPING,
+			// The procedural ore veins (ORE_OVERLAY) need a large shader of their own; it is chosen by GetRenderShaderType(),
+			//	so a material sets PBR or PBR_PARALLAXOCCLUSIONMAPPING and the flag, not these:
+			SHADERTYPE_PBR_ORE,
+			SHADERTYPE_PBR_ORE_PARALLAXOCCLUSIONMAPPING,
 			SHADERTYPE_COUNT
 		} shaderType = SHADERTYPE_PBR;
 		static_assert(SHADERTYPE_COUNT == SHADERTYPE_BIN_COUNT, "These values must match!");
@@ -183,6 +187,8 @@ namespace wi::scene
 			{"SHEEN", "CLEARCOAT"}, // SHADERTYPE_PBR_CLOTH_CLEARCOAT,
 			{"TERRAINBLENDED"}, //SHADERTYPE_PBR_TERRAINBLENDED
 			{"INTERIORMAPPING"}, //SHADERTYPE_INTERIORMAPPING
+			{"ORE_OVERLAY"}, //SHADERTYPE_PBR_ORE
+			{"PARALLAXOCCLUSIONMAPPING", "ORE_OVERLAY"}, //SHADERTYPE_PBR_ORE_PARALLAXOCCLUSIONMAPPING
 		};
 		static_assert(SHADERTYPE_COUNT == arraysize(shaderTypeDefines), "These values must match!");
 
@@ -320,6 +326,19 @@ namespace wi::scene
 		constexpr bool IsVertexFlow() const { return _flags & VERTEX_FLOW; }
 		constexpr void SetOreOverlay(bool value = true) { SetDirty(); set_flag(_flags, ORE_OVERLAY, value); }
 		constexpr bool IsOreOverlay() const { return _flags & ORE_OVERLAY; }
+		// The shader type the material is drawn with: an ore overlay on PBR gets the ore variant of that shader, every other
+		//	material its own shaderType. Only these variants carry the ore code, so the common object shaders stay small:
+		constexpr SHADERTYPE GetRenderShaderType() const
+		{
+			if (IsOreOverlay())
+			{
+				if (shaderType == SHADERTYPE_PBR)
+					return SHADERTYPE_PBR_ORE;
+				if (shaderType == SHADERTYPE_PBR_PARALLAXOCCLUSIONMAPPING)
+					return SHADERTYPE_PBR_ORE_PARALLAXOCCLUSIONMAPPING;
+			}
+			return shaderType;
+		}
 		// Varies the luminance and slightly the warmth of the base color with 3D noise over the world position, so that the
 		//	repetition of a tiled texture is less visible on large surfaces. Meant for static opaque meshes, on a moving object
 		//	the color would change while it moves. Not used by the unlit, water and transparent shaders.
