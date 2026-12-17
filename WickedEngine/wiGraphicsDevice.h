@@ -238,7 +238,10 @@ namespace wi::graphics
 		virtual void BindIndexBuffer(const GPUBuffer* indexBuffer, const IndexBufferFormat format, uint64_t offset, CommandList cmd) = 0;
 		virtual void BindStencilRef(uint32_t value, CommandList cmd) = 0;
 		virtual void BindBlendFactor(float r, float g, float b, float a, CommandList cmd) = 0;
-		virtual void BindShadingRate(ShadingRate rate, CommandList cmd) {}
+		// image_limit (VoxelSandbox): the coarsest rate the shading rate image (foveated shading) may give the next draws, for
+		//	surfaces whose fine detail shows the coarse shading; RATE_INVALID: no limit, the coarser of rate and image as before.
+		//	With a limit `rate` is not used: the draw is shaded at the finer of the limit and the image
+		virtual void BindShadingRate(ShadingRate rate, CommandList cmd, ShadingRate image_limit = ShadingRate::RATE_INVALID) {}
 		virtual void BindPipelineState(const PipelineState* pso, CommandList cmd) = 0;
 		virtual void BindComputeShader(const Shader* cs, CommandList cmd) = 0;
 		virtual void BindDepthBounds(float min_bounds, float max_bounds, CommandList cmd) = 0;

@@ -4144,7 +4144,7 @@ using namespace metal_internal;
 		CommandList_Metal& commandlist = GetCommandList(cmd);
 		commandlist.render_encoder->setBlendColor(r, g, b, a);
 	}
-	void GraphicsDevice_Metal::BindShadingRate(ShadingRate rate, CommandList cmd)
+	void GraphicsDevice_Metal::BindShadingRate(ShadingRate rate, CommandList cmd, ShadingRate image_limit)
 	{
 	}
 	void GraphicsDevice_Metal::BindPipelineState(const PipelineState* pso, CommandList cmd)

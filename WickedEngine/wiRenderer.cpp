@@ -3380,7 +3380,7 @@ void RenderMeshes(
 
 			if (shading_rate_usage)
 			{
-				device->BindShadingRate(material.shadingRate, cmd);
+				device->BindShadingRate(material.shadingRate, cmd, material.shadingRateLimit);
 			}
 
 			ObjectPushConstants push;

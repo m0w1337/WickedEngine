@@ -202,6 +202,7 @@ namespace wi::graphics
 			const ID3D12RootSignature* active_rootsig_graphics = {};
 			const ID3D12RootSignature* active_rootsig_compute = {};
 			ShadingRate prev_shadingrate = {};
+			ShadingRate prev_shadingrate_limit = ShadingRate::RATE_INVALID;
 			uint32_t prev_stencilref = 0;
 			wi::vector<const SwapChain*> swapchains;
 			bool dirty_pso = {};
@@ -236,6 +237,7 @@ namespace wi::graphics
 				active_rootsig_graphics = nullptr;
 				active_rootsig_compute = nullptr;
 				prev_shadingrate = ShadingRate::RATE_INVALID;
+				prev_shadingrate_limit = ShadingRate::RATE_INVALID;
 				prev_stencilref = 0;
 				dirty_pso = false;
 				swapchains.clear();
@@ -420,7 +422,7 @@ namespace wi::graphics
 		void BindIndexBuffer(const GPUBuffer* indexBuffer, const IndexBufferFormat format, uint64_t offset, CommandList cmd) override;
 		void BindStencilRef(uint32_t value, CommandList cmd) override;
 		void BindBlendFactor(float r, float g, float b, float a, CommandList cmd) override;
-		void BindShadingRate(ShadingRate rate, CommandList cmd) override;
+		void BindShadingRate(ShadingRate rate, CommandList cmd, ShadingRate image_limit = ShadingRate::RATE_INVALID) override;
 		void BindPipelineState(const PipelineState* pso, CommandList cmd) override;
 		void BindComputeShader(const Shader* cs, CommandList cmd) override;
 		void BindDepthBounds(float min_bounds, float max_bounds, CommandList cmd) override;

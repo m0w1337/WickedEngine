@@ -8030,12 +8030,22 @@ using namespace vulkan_internal;
 		float blendConstants[] = { r, g, b, a };
 		vkCmdSetBlendConstants(commandlist.GetCommandBuffer(), blendConstants);
 	}
-	void GraphicsDevice_Vulkan::BindShadingRate(ShadingRate rate, CommandList cmd)
+	void GraphicsDevice_Vulkan::BindShadingRate(ShadingRate rate, CommandList cmd, ShadingRate image_limit)
 	{
 		CommandList_Vulkan& commandlist = GetCommandList(cmd);
-		if (CheckCapability(GraphicsDeviceCapability::VARIABLE_RATE_SHADING) && commandlist.prev_shadingrate != rate)
+		if (CheckCapability(GraphicsDeviceCapability::VARIABLE_RATE_SHADING) &&
+			(commandlist.prev_shadingrate != rate || commandlist.prev_shadingrate_limit != image_limit))
 		{
 			commandlist.prev_shadingrate = rate;
+			commandlist.prev_shadingrate_limit = image_limit;
+			// With a limit the attachment (foveated shading) can only make it finer than the limit (MIN, see BindShadingRate in
+			//	wiGraphicsDevice.h); without the non-trivial combiner ops the attachment is left out, at full rate then
+			const bool limited = image_limit != ShadingRate::RATE_INVALID;
+			const bool min_combiner = fragment_shading_rate_properties.fragmentShadingRateNonTrivialCombinerOps == VK_TRUE;
+			if (limited)
+			{
+				rate = min_combiner ? image_limit : ShadingRate::RATE_1X1;
+			}
 
 			VkExtent2D fragmentSize;
 			switch (rate)
@@ -8085,7 +8095,7 @@ using namespace vulkan_internal;
 				}
 				if (fragment_shading_rate_features.attachmentFragmentShadingRate == VK_TRUE)
 				{
-					combiner[1] = VK_FRAGMENT_SHADING_RATE_COMBINER_OP_MAX_KHR;
+					combiner[1] = limited ? VK_FRAGMENT_SHADING_RATE_COMBINER_OP_MIN_KHR : VK_FRAGMENT_SHADING_RATE_COMBINER_OP_MAX_KHR;
 				}
 			}
 			else
@@ -8094,7 +8104,7 @@ using namespace vulkan_internal;
 				{
 					combiner[0] = VK_FRAGMENT_SHADING_RATE_COMBINER_OP_REPLACE_KHR;
 				}
-				if (fragment_shading_rate_features.attachmentFragmentShadingRate == VK_TRUE)
+				if (fragment_shading_rate_features.attachmentFragmentShadingRate == VK_TRUE && !limited)
 				{
 					combiner[1] = VK_FRAGMENT_SHADING_RATE_COMBINER_OP_REPLACE_KHR;
 				}

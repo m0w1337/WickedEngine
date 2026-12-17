@@ -226,6 +226,9 @@ namespace wi::scene
 
 		uint8_t userStencilRef = 0;
 		wi::graphics::ShadingRate shadingRate = wi::graphics::ShadingRate::RATE_1X1;
+		// (VoxelSandbox, not serialized) The coarsest rate the shading rate image of foveated shading may give the material
+		//	(GraphicsDevice::BindShadingRate); RATE_INVALID: no limit
+		wi::graphics::ShadingRate shadingRateLimit = wi::graphics::ShadingRate::RATE_INVALID;
 
 		XMFLOAT2 texAnimDirection = XMFLOAT2(0, 0);
 		float texAnimFrameRate = 0.0f;

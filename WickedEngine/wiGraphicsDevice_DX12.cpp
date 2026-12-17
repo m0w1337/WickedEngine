@@ -6764,20 +6764,24 @@ std::mutex queue_locker;
 		const float blendFactor[4] = { r, g, b, a };
 		commandlist.GetGraphicsCommandList()->OMSetBlendFactor(blendFactor);
 	}
-	void GraphicsDevice_DX12::BindShadingRate(ShadingRate rate, CommandList cmd)
+	void GraphicsDevice_DX12::BindShadingRate(ShadingRate rate, CommandList cmd, ShadingRate image_limit)
 	{
 		CommandList_DX12& commandlist = GetCommandList(cmd);
-		if (CheckCapability(GraphicsDeviceCapability::VARIABLE_RATE_SHADING) && commandlist.prev_shadingrate != rate)
+		if (CheckCapability(GraphicsDeviceCapability::VARIABLE_RATE_SHADING) &&
+			(commandlist.prev_shadingrate != rate || commandlist.prev_shadingrate_limit != image_limit))
 		{
 			commandlist.prev_shadingrate = rate;
+			commandlist.prev_shadingrate_limit = image_limit;
+			const bool limited = image_limit != ShadingRate::RATE_INVALID;
 
 			D3D12_SHADING_RATE _rate = D3D12_SHADING_RATE_1X1;
-			WriteShadingRateValue(rate, &_rate);
+			WriteShadingRateValue(limited ? image_limit : rate, &_rate);
 
+			// (with a limit the image can only make it finer than the limit: MIN, see BindShadingRate in wiGraphicsDevice.h)
 			D3D12_SHADING_RATE_COMBINER combiners[] =
 			{
 				D3D12_SHADING_RATE_COMBINER_MAX,
-				D3D12_SHADING_RATE_COMBINER_MAX,
+				limited ? D3D12_SHADING_RATE_COMBINER_MIN : D3D12_SHADING_RATE_COMBINER_MAX,
 			};
 			commandlist.GetGraphicsCommandListLatest()->RSSetShadingRate(_rate, combiners);
 		}
