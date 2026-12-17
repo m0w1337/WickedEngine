@@ -1879,9 +1879,13 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 
 #ifdef OBJECTSHADER_USE_NORMAL
 #if !defined(PREPASS) && !defined(DEPTHONLY)
+	// (VoxelSandbox: the cards of the blocky meadow carry a normal that leans up, like the mean of the blades of the plant
+	//	drawn on them. Seen from behind only its part across the card turns over, towards the viewer as with the blades,
+	//	the part up stays: lit like the plant from both sides, so the change shows no step)
 	if (is_frontface == false)
 	{
-		input.nor = -input.nor;
+		const bool blocky_card = material.userdata.y == BLOCKY_CARD_MARK && asfloat(material.userdata.w) > 0;
+		input.nor = blocky_card ? float3(-input.nor.x, input.nor.y, -input.nor.z) : -input.nor;
 	}
 #endif // !defined(PREPASS) && !defined(DEPTHONLY)
 	surface.N = normalize(input.nor);
