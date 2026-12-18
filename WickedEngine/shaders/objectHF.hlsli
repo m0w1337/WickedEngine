@@ -699,14 +699,6 @@ float3 EdgeBevelNormal(float3 N, float3 P, float2 encoded, float width)
 	return normalize(N + to_edge_u * bend.x + to_edge_v * bend.y);
 }
 
-// The second layer of a flowing surface (MaterialComponent::SetFlow()): smaller, turned and moving the other way with the
-//	animation offset texMulAdd.w, against the first layer that moves with texMulAdd.zw
-inline float4 GetFlowUVSets(ShaderMaterial material, float4 uvsets)
-{
-	const float2 base = uvsets.xy - material.texMulAdd.zw;
-	return float4(float2(base.y, -base.x) * 0.79 + float2(0.37, 0.61) - material.texMulAdd.ww * float2(0.7, -1.1), uvsets.zw);
-}
-
 // A liquid flowing along its mesh (MaterialComponent::SetVertexFlow()): the second uv set is the flow in uv per second. The
 //	maps are read at two places shifted along the flow, half a cycle apart, and crossfaded (flow map technique)
 struct LiquidFlow
@@ -741,9 +733,9 @@ inline half WaterGustNoise(float2 uv, uint cells)
 	}
 	return (half)lerp(lerp(values[0], values[1], t.x), lerp(values[2], values[3], t.x), t.y);
 }
-inline LiquidFlow GetLiquidFlow(float2 uv, float2 flow)
+// cycle: seconds until a layer starts again
+inline LiquidFlow GetLiquidFlow(float2 uv, float2 flow, float cycle = 1.6)
 {
-	const float cycle = 1.6; // seconds until a layer starts again
 	const float t = GetTime() / cycle;
 	const float phase0 = frac(t);
 	const float phase1 = frac(t + 0.5);
@@ -1973,15 +1965,11 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	{
 		half4 base_map = material.textures[BASECOLORMAP].Sample(sampler_objectshader, uvsets);
 		[branch]
-		if (material.IsVertexFlow() && IsFlowing(edge_encoded))
+		if (material.IsVertexFlow() && IsFlowing(edge_encoded) && !material.IsLava()) // (the crust of lava stays, see below)
 		{
 			const LiquidFlow flow = GetLiquidFlow(uvsets.xy, edge_encoded);
 			base_map = material.textures[BASECOLORMAP].Sample(sampler_objectshader, float4(flow.uv0, uvsets.zw)) * flow.weight0 +
 				material.textures[BASECOLORMAP].Sample(sampler_objectshader, float4(flow.uv1, uvsets.zw)) * (1 - flow.weight0);
-		}
-		else if (material.IsFlow())
-		{
-			base_map = max(base_map, material.textures[BASECOLORMAP].Sample(sampler_objectshader, GetFlowUVSets(material, uvsets)));
 		}
 #if !defined(PREPASS) && !defined(DEPTHONLY) && !defined(WATER) && !defined(TRANSPARENT) && !defined(UNLIT)
 		[branch]
@@ -2034,15 +2022,11 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	{
 		half2 bump_map = material.textures[NORMALMAP].Sample(sampler_objectshader, uvsets).rg;
 		[branch]
-		if (material.IsVertexFlow() && IsFlowing(edge_encoded))
+		if (material.IsVertexFlow() && IsFlowing(edge_encoded) && !material.IsLava()) // (the crust of lava stays, see below)
 		{
 			const LiquidFlow flow = GetLiquidFlow(uvsets.xy, edge_encoded);
 			bump_map = material.textures[NORMALMAP].Sample(sampler_objectshader, float4(flow.uv0, uvsets.zw)).rg * flow.weight0 +
 				material.textures[NORMALMAP].Sample(sampler_objectshader, float4(flow.uv1, uvsets.zw)).rg * (1 - flow.weight0);
-		}
-		else if (material.IsFlow())
-		{
-			bump_map = (bump_map + material.textures[NORMALMAP].Sample(sampler_objectshader, GetFlowUVSets(material, uvsets)).rg) * 0.5;
 		}
 		surface.bumpColor = half3(bump_map, 1);
 		surface.bumpColor = surface.bumpColor * 2 - 1;
@@ -2075,17 +2059,130 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	{
 		half4 emissiveMap = material.textures[EMISSIVEMAP].Sample(sampler_objectshader, uvsets);
 		[branch]
-		if (material.IsVertexFlow() && IsFlowing(edge_encoded))
+		if (material.IsVertexFlow() && IsFlowing(edge_encoded) && !material.IsLava())
 		{
 			const LiquidFlow flow = GetLiquidFlow(uvsets.xy, edge_encoded);
 			emissiveMap = material.textures[EMISSIVEMAP].Sample(sampler_objectshader, float4(flow.uv0, uvsets.zw)) * flow.weight0 +
 				material.textures[EMISSIVEMAP].Sample(sampler_objectshader, float4(flow.uv1, uvsets.zw)) * (1 - flow.weight0);
 		}
-		else if (material.IsFlow())
+		[branch]
+		if (material.IsLava())
 		{
-			emissiveMap = max(emissiveMap, material.textures[EMISSIVEMAP].Sample(sampler_objectshader, GetFlowUVSets(material, uvsets)));
+			// Lava (MaterialComponent::SetLava()): the alpha of the map is the heat of the surface, fixed to the crust. Its red
+			//	is the pattern of the molten rock: two layers that drift against each other below the crust, their product
+			//	changes its shape instead of sliding, so the glow wanders through the cracks.
+			// Where the lava runs, most of the crust is gone: single plates stay as rafts that stand still (the blue of the
+			//	surface map says which plates last longest, falling to 0 at their rims), the molten rock runs between and
+			//	below them. It is viscous: it runs slowly, drawn out along its way, and its two layers take turns slowly,
+			//	a quick turn made the whole surface pulse.
+			const float2 drift = GetTime() * float2(0.011, 0.007);
+			const float4 layer0 = float4(float2(uvsets.y, -uvsets.x) * 0.83 + drift, uvsets.zw);
+			const float4 layer1 = float4(uvsets.xy * 1.37 + float2(0.37, 0.61) - drift.yx * 1.3, uvsets.zw);
+			half molten = material.textures[EMISSIVEMAP].Sample(sampler_objectshader, layer0).r * material.textures[EMISSIVEMAP].Sample(sampler_objectshader, layer1).r;
+			half running = 0; // 0: still lava, 1: running
+			half raft = 1; // 1: on the crust
+			half flank = 0; // how far down the flank of a raft: 0 on its top, 1 at the molten rock
+			half2 raft_tilt = 0; // how the normal leans on the flank of a raft
+			half cooled = 0; // 1: molten rock right beside a raft
+			[branch]
+			if (material.IsVertexFlow() && IsFlowing(edge_encoded))
+			{
+				const float speed = length(edge_encoded);
+				running = (half)saturate(speed * 40);
+				// The rafts are slabs that lie on the molten rock. Their shape is a height of its own (the height map knows
+				//	nothing of them, its relief is that of the whole crust): 1 on the top, sloping down to the level of the
+				//	molten rock along the rim of the raft. The rank of a plate falls towards its rim, so the slope follows
+				//	the torn outline of the plate and is a part of the raft itself.
+				const half melted = (half)(0.38 + 6.5 * speed); // the faster, the fewer plates last
+				const half slope_rank = 0.25h; // the flank takes this much of the rank
+				#define LAVA_RAFT_SHAPE(place) saturate((material.textures[SURFACEMAP].SampleLevel(sampler_objectshader, float4(place, uvsets.zw), 1).b - melted) / slope_rank)
+				half shape = saturate((surfaceMap.b - melted) / slope_rank);
+				float2 melt_uv = uvsets.xy;
+#ifdef OBJECTSHADER_USE_TANGENT
+				// The view ray goes down from the level of the tops to the level of the molten rock and ends where it meets
+				//	that shape: on a top, on a flank or on the molten rock. The place between the two last steps is found
+				//	from their distances to the shape, so the steps do not show as stairs.
+				const float3 view = normalize(float3(dot(surface.V, normalize(TBN[0])), dot(surface.V, normalize(TBN[1])), dot(surface.V, normalize(TBN[2]))));
+				const float thickness = material.GetParallaxOcclusionMapping() * 1.2; // of the rafts, in uv
+				const float2 reach = view.xy / max(view.z, 0.3) * thickness;
+				[branch]
+				if (shape < 1)
+				{
+					float depth_before = 0;
+					float above_before = 1 - shape; // how far the ray is above the shape
+					bool met = false;
+					[unroll]
+					for (int layer = 1; layer <= 8; ++layer)
+					{
+						const float depth = layer * 0.125;
+						const float above = (1 - depth) - LAVA_RAFT_SHAPE(uvsets.xy - reach * depth);
+						if (!met && above <= 0)
+						{
+							flank = (half)(depth_before + (depth - depth_before) * above_before / (above_before - above));
+							met = true;
+						}
+						if (!met)
+						{
+							depth_before = depth;
+							above_before = above;
+						}
+					}
+					melt_uv -= reach * flank;
+					shape = 1 - flank;
+				}
+				raft = saturate(shape * 12);
+				const float rim = 0.003; // in uv
+				const half rank = material.textures[SURFACEMAP].SampleLevel(sampler_objectshader, float4(melt_uv, uvsets.zw), 1).b;
+				const half here = saturate((rank - melted) / slope_rank);
+				raft_tilt = -half2(LAVA_RAFT_SHAPE(melt_uv + float2(rim, 0)) - here, LAVA_RAFT_SHAPE(melt_uv + float2(0, rim)) - here) * (half)(thickness / rim) * raft;
+				raft_tilt *= min(1, 3 / max(length(raft_tilt), 0.001h));
+				cooled = (1 - raft) * smoothstep(melted - 0.12h, melted, rank);
+#endif // OBJECTSHADER_USE_TANGENT
+				#undef LAVA_RAFT_SHAPE
+				// What runs is only the fine pattern, drawn out along the way. Where the molten rock is bright in large stays
+				//	in place (the blurred layers): the two turns of the flow show different places of the map, with the large
+				//	pattern in them the whole surface went bright and dark as they took turns. Each turn is divided by its
+				//	own mean around and their mix keeps its contrast, so the turns do not show.
+				const LiquidFlow flow = GetLiquidFlow(melt_uv, edge_encoded * 0.35, 12.0);
+				// (a turn comes and goes softly: with the plain ramp the surface gave a jolt whenever a turn was at its peak)
+				const half turn = smoothstep(0, 1, flow.weight0);
+				const float2 along = edge_encoded / speed;
+				const float2 across = float2(along.y, -along.x);
+				const float4 fine0 = float4(across * (dot(flow.uv0, across) * 1.8) + along * (dot(flow.uv0, along) * 1.1), uvsets.zw);
+				const float4 fine1 = float4(across * (dot(flow.uv1, across) * 1.8) + along * (dot(flow.uv1, along) * 1.1), uvsets.zw);
+				const half turn0 = material.textures[EMISSIVEMAP].Sample(sampler_objectshader, fine0).r / max(material.textures[EMISSIVEMAP].SampleBias(sampler_objectshader, fine0, 5).r, 0.08h);
+				const half turn1 = material.textures[EMISSIVEMAP].Sample(sampler_objectshader, fine1).r / max(material.textures[EMISSIVEMAP].SampleBias(sampler_objectshader, fine1, 5).r, 0.08h);
+				const half fine = max(1 + (lerp(turn1, turn0, turn) - 1) * rsqrt(turn * turn + (1 - turn) * (1 - turn)), 0);
+				const half large = material.textures[EMISSIVEMAP].SampleBias(sampler_objectshader, layer0, 4).r * material.textures[EMISSIVEMAP].SampleBias(sampler_objectshader, layer1, 4).r;
+				molten = lerp(molten, lerp(0.22h, large, 0.35h) * (0.4h + 0.6h * min(fine, 2.0h)), running);
+			}
+			molten = min(molten * 2.6, 1.3);
+			// Between the rafts the molten rock is open, their flanks glow dimly from below:
+			const half open = running * (1 - raft);
+			// (the rafts are cold: the glow of their cracks would look like molten rock running over them)
+			half heat = lerp(emissiveMap.a * (1 - 0.9h * running), 0.42h * (1 - 0.6h * cooled), open);
+			// (the foot of a flank glows from the molten rock beside it)
+			heat += running * raft * 0.30h * flank * flank * flank;
+			// It breathes slowly, every place at its own time:
+			const half breath = 1 - 0.12h * (1 - running) * (1 - (half)sin(GetTime() * 0.8 + molten * 9 + dot(surface.P.xz, float2(0.35, 0.27))));
+			// The molten rock is smooth and level:
+			surfaceMap.g = lerp(surfaceMap.g, 0.3h, open);
+			surfaceMap.r = lerp(surfaceMap.r, 1, open);
+#ifdef OBJECTSHADER_USE_TANGENT
+			surface.bumpColor.rg = surface.bumpColor.rg * (1 - open) + raft_tilt * running;
+#endif // OBJECTSHADER_USE_TANGENT
+			const half temperature = saturate(heat * (0.28 + 0.80 * molten) * breath);
+			// The color of glowing rock by its temperature: dark red, orange, then yellow and far brighter
+			half3 glow = pow(temperature.xxx, half3(1.3, 2.9, 6.0)) * half3(1, 0.62, 0.30) * (1 + 1.5 * temperature * temperature * temperature);
+			// Far away the cracks are smaller than a pixel and the heat in the map is their mean; the curve above would turn
+			//	that into darkness, so the lake keeps the mean glow of its cracks there:
+			const half far = (half)saturate((distance(surface.P, GetCamera().position) - 20.0) / 50.0);
+			glow = lerp(glow, heat * half3(1, 0.35, 0.08) * 1.2, far);
+			surface.emissiveColor *= glow;
+			// Molten rock has no color of its own, it only glows:
+			surface.baseColor.rgb *= 1 - 0.95 * smoothstep(0.3, 0.75, heat);
 		}
-		if (material.IsSparkle())
+		else if (material.IsSparkle())
 		{
 			surface.emissiveColor *= SparkleEmissive(emissiveMap, surface.V);
 		}

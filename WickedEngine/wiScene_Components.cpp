@@ -377,9 +377,9 @@ namespace wi::scene
 		{
 			material.options_stencilref |= SHADERMATERIAL_OPTION_BIT_BLOCK_LIGHT;
 		}
-		if (IsFlow())
+		if (IsLava())
 		{
-			material.options_stencilref |= SHADERMATERIAL_OPTION_BIT_FLOW;
+			material.options_stencilref |= SHADERMATERIAL_OPTION_BIT_LAVA;
 		}
 		if (IsOreOverlay())
 		{

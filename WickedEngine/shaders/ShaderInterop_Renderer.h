@@ -98,7 +98,7 @@ enum SHADERMATERIAL_OPTIONS
 	SHADERMATERIAL_OPTION_BIT_THIN_SURFACE = 1 << 15,
 	SHADERMATERIAL_OPTION_BIT_RAIN_WETNESS = 1 << 16,
 	SHADERMATERIAL_OPTION_BIT_BLOCK_LIGHT = 1 << 17,
-	SHADERMATERIAL_OPTION_BIT_FLOW = 1 << 18,
+	SHADERMATERIAL_OPTION_BIT_LAVA = 1 << 18,
 	SHADERMATERIAL_OPTION_BIT_ORE_OVERLAY = 1 << 19,
 	SHADERMATERIAL_OPTION_BIT_VERTEX_FLOW = 1 << 20,
 	SHADERMATERIAL_OPTION_BIT_WORLD_COLOR_NOISE = 1 << 21,
@@ -515,7 +515,7 @@ struct alignas(32) ShaderMaterial
 	inline bool IsThinSurface() { return GetOptions() & SHADERMATERIAL_OPTION_BIT_THIN_SURFACE; }
 	inline bool IsRainWetness() { return GetOptions() & SHADERMATERIAL_OPTION_BIT_RAIN_WETNESS; }
 	inline bool IsBlockLight() { return GetOptions() & SHADERMATERIAL_OPTION_BIT_BLOCK_LIGHT; }
-	inline bool IsFlow() { return GetOptions() & SHADERMATERIAL_OPTION_BIT_FLOW; }
+	inline bool IsLava() { return GetOptions() & SHADERMATERIAL_OPTION_BIT_LAVA; }
 	inline bool IsOreOverlay() { return GetOptions() & SHADERMATERIAL_OPTION_BIT_ORE_OVERLAY; }
 	inline bool IsVertexFlow() { return GetOptions() & SHADERMATERIAL_OPTION_BIT_VERTEX_FLOW; }
 	inline bool IsWorldColorNoise() { return GetOptions() & SHADERMATERIAL_OPTION_BIT_WORLD_COLOR_NOISE; }
