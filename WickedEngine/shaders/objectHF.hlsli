@@ -661,6 +661,36 @@ inline float2 DecodeEdgeDistance(float2 encoded)
 	return encoded - IsEdgeConcave(encoded) * EDGE_BEVEL_CONCAVE_OFFSET;
 }
 
+// VoxelSandbox: where the grid of the world is unstable (docs/LORE_TECH_PLAN.md §5.2), the lines of the block grid
+//	(0.5 m) glow faintly on the faces of the blocks, in patches that drift up and flicker block by block. amount: 0 to 1
+//	(ShaderWeather::grid_shimmer). N: the normal of the face, picks the two directions of the lines.
+half3 GridShimmer(float3 P, float3 N, float amount, float time)
+{
+	const float3 cell = P * 2; // in blocks
+	const float3 n = abs(N);
+	const float3 to_line = abs(frac(cell + 0.5) - 0.5); // 0 on a line, 0.5 in the middle of a block
+	const float3 footprint = fwidth(cell);
+	const bool x_face = n.x > n.y && n.x > n.z, y_face = !x_face && n.y > n.z;
+	const float2 d = x_face ? to_line.yz : y_face ? to_line.xz : to_line.xy;
+	const float2 pixel = x_face ? footprint.yz : y_face ? footprint.xz : footprint.xy;
+	// A thin line with a soft glow around it; lines thinner than a pixel fade out instead of flickering in the distance
+	const float WIDTH = 0.03, GLOW = 0.14;
+	const float2 core = saturate(1 - d / max(WIDTH, pixel)) * saturate(WIDTH / max(pixel, 1e-5));
+	const float2 glow = saturate(1 - d / GLOW) * saturate(GLOW / max(pixel * 2, 1e-5));
+	const float line_light = max(max(core.x, core.y), 0.15 * max(glow.x * glow.x, glow.y * glow.y));
+	[branch]
+	if (line_light <= 0)
+		return 0;
+	// The patches where the grid shows (about a third of the ground at full strength, drifting slowly), and each block
+	//	flickers on its own
+	const float patches = smoothstep(0.3, 0.6, noise_gradient_3D(P * 0.22 + float3(0.3, -time * 0.12, 0.7)) + amount * 0.25 - 0.1);
+	const float3 block = floor(cell + 0.5 * N);
+	const float seed = frac(sin(dot(block, float3(12.9898, 78.233, 37.719))) * 43758.5453);
+	const float flicker = 0.55 + 0.45 * sin(time * (3 + 5 * seed) + seed * 40);
+	const half3 color = half3(0.62, 0.50, 1.0);
+	return color * (half)(line_light * patches * flicker * amount * 0.8);
+}
+
 // Bends the normal of a flat surface towards its outer edges, as if the edges were rounded with a circle
 //	(MaterialComponent::SetEdgeBevel()), the outline of the mesh stays sharp:
 //	The angle grows linearly from 0 at the given width to 45 degrees at the edge, where it meets the bent normal of the
@@ -3273,6 +3303,15 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 #ifdef WATER
 	surface.extinction = material.GetSheenColor().rgb; // Note: sheen color is repurposed as extinction color for water
 #endif // WATER
+
+#if !defined(WATER) && !defined(PREPASS) && !defined(DEPTHONLY) && !defined(TRANSPARENT) && !defined(ENVMAPRENDERING) && defined(OBJECTSHADER_USE_NORMAL)
+	// VoxelSandbox: the lines of the unstable grid on the blocks (GridShimmer), only while the grid is unstable
+	[branch]
+	if (GetWeather().grid_shimmer > 0 && material.IsBlockLight() && material.GetAlphaTest() == 0)
+	{
+		surface.emissiveColor += GridShimmer(surface.P, normalize(input.nor), GetWeather().grid_shimmer, GetTime());
+	}
+#endif
 
 	surface.pixel = pixel;
 	surface.screenUV = ScreenCoord;

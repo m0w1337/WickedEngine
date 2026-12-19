@@ -3,6 +3,7 @@
 #include "globals.hlsli"
 #include "skyAtmosphere.hlsli"
 #include "fogHF.hlsli"
+#include "auroraHF.hlsli"
 
 // Custom Atmosphere based on: https://www.shadertoy.com/view/Ml2cWG
 // Cloud noise based on: https://www.shadertoy.com/view/4tdSWr
@@ -144,6 +145,12 @@ float3 GetDynamicSkyColor(in float2 pixel, in float3 V, bool sun_enabled = true,
     }
 
 	sky *= GetWeather().sky_exposure;
+
+	// VoxelSandbox: the aurora, behind the clouds (not in the dark mode of the light shafts)
+	if (!dark_enabled)
+	{
+		sky += GetAuroraLight(V);
+	}
 	
 	if (clouds_enabled && V.y > 0 && GetScene().texture_cloudmap >= 0 && !stationary)
 	{

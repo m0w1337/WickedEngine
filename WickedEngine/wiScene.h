@@ -87,6 +87,11 @@ namespace wi::scene
 		wi::graphics::Texture cloudmap;
 		wi::graphics::GPUBuffer cloudmap_variance;
 		mutable int cloudmap_frame = 0;
+		// VoxelSandbox: the aurora of the sky (aurora_lutCS), hemi-octahedral like the cloud map, while weather.auroraLight > 0
+		uint32_t aurora_resolution = 256;
+		uint32_t aurora_update_interval = 1; // drawn anew over this many frames, each frame a part of its rows
+		wi::graphics::Texture auroramap;
+		mutable int aurora_frame = 0; // the parts drawn so far
 		wi::graphics::RaytracingAccelerationStructure TLAS;
 		wi::graphics::GPUBuffer TLAS_instancesUpload[wi::graphics::GraphicsDevice::GetBufferCount()];
 		void* TLAS_instancesMapped = nullptr;

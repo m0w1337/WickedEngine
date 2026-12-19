@@ -898,6 +898,11 @@ namespace wi::renderer
 		const wi::scene::Scene& scene,
 		wi::graphics::CommandList cmd
 	);
+	// VoxelSandbox: draws the aurora into Scene::auroramap
+	void Aurora_Render(
+		const wi::scene::Scene& scene,
+		wi::graphics::CommandList cmd
+	);
 	void Postprocess_FXAA(
 		const wi::graphics::Texture& input,
 		const wi::graphics::Texture& output,

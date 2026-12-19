@@ -825,6 +825,26 @@ namespace wi::scene
 			cloudmap_variance = {};
 		}
 
+		if (weather.auroraLight > 0)
+		{
+			if (!auroramap.IsValid() || auroramap.desc.width != aurora_resolution)
+			{
+				aurora_frame = 0;
+				TextureDesc desc;
+				desc.format = Format::R11G11B10_FLOAT;
+				desc.width = aurora_resolution;
+				desc.height = aurora_resolution;
+				desc.bind_flags = BindFlag::SHADER_RESOURCE | BindFlag::UNORDERED_ACCESS;
+				bool success = device->CreateTexture(&desc, nullptr, &auroramap);
+				assert(success);
+				device->SetName(&auroramap, "auroramap");
+			}
+		}
+		else
+		{
+			auroramap = {};
+		}
+
 		// Shader scene resources:
 		if (UMA)
 		{
@@ -925,6 +945,11 @@ namespace wi::scene
 		shaderscene.weather.moon_light = weather.moonLight;
 		shaderscene.weather.moon_size = weather.moonSize;
 		shaderscene.weather.twilight = weather.twilight;
+		shaderscene.weather.texture_aurora = auroramap.IsValid() && aurora_frame >= (int)std::max(1u, aurora_update_interval) ? device->GetDescriptorIndex(&auroramap, SubresourceType::SRV) : -1;
+		shaderscene.weather.aurora_stage = weather.auroraStage;
+		shaderscene.weather.aurora_light = weather.auroraLight;
+		shaderscene.weather.aurora_time = weather.auroraTime;
+		shaderscene.weather.grid_shimmer = weather.gridShimmer;
 		shaderscene.weather.stars_visibility = weather.starsVisibility;
 		shaderscene.weather.rain_amount = weather.rain_amount;
 		shaderscene.weather.rain_length = weather.rain_length;

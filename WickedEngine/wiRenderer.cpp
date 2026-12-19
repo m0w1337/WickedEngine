@@ -1053,6 +1053,7 @@ void LoadShaders()
 	wi::jobsystem::Execute(ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_SKYATMOSPHERE_TRANSMITTANCELUT], "skyAtmosphere_transmittanceLutCS.cso"); });
 	wi::jobsystem::Execute(ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_SKYATMOSPHERE_MULTISCATTEREDLUMINANCELUT], "skyAtmosphere_multiScatteredLuminanceLutCS.cso"); });
 	wi::jobsystem::Execute(ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_SKYATMOSPHERE_SKYVIEWLUT], "skyAtmosphere_skyViewLutCS.cso"); });
+	wi::jobsystem::Execute(ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_AURORA_LUT], "aurora_lutCS.cso"); });
 	wi::jobsystem::Execute(ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_SKYATMOSPHERE_SKYLUMINANCELUT], "skyAtmosphere_skyLuminanceLutCS.cso"); });
 	wi::jobsystem::Execute(ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_SKYATMOSPHERE_CAMERAVOLUMELUT], "skyAtmosphere_cameraVolumeLutCS.cso"); });
 	wi::jobsystem::Execute(ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_GENERATEMIPCHAIN2D_FLOAT4], "generateMIPChain2DCS_float4.cso"); });
@@ -5786,6 +5787,11 @@ void UpdateRenderDataAsync(
 	if (vis.scene->weather.IsVolumetricClouds() && (vis.scene->cloudmap_frame == 0 || device->GetFrameCount() % std::max(1u, vis.scene->cloudmap_update_interval) == 0))
 	{
 		VolumetricClouds_Capture(*vis.scene, cmd);
+	}
+
+	if (vis.scene->auroramap.IsValid())
+	{
+		Aurora_Render(*vis.scene, cmd);
 	}
 
 	// GPU Particle systems simulation/sorting/culling:
@@ -17296,6 +17302,35 @@ void Postprocess_VolumetricClouds_Upsample(
 	wi::profiler::EndRange(range);
 	device->EventEnd(cmd);
 }
+// VoxelSandbox: the aurora into its hemi-octahedral map (aurora_lutCS.hlsl), read by the sky. Each frame draws every
+//	n-th row of 8x8 tiles (n = Scene::aurora_update_interval), so the cost is spread evenly over the frames instead of
+//	falling on one frame
+void Aurora_Render(
+	const wi::scene::Scene& scene,
+	CommandList cmd
+)
+{
+	auto range = wi::profiler::BeginRangeGPU("Aurora", cmd);
+	device->EventBegin("Aurora", cmd);
+	BindCommonResources(cmd);
+	device->BindComputeShader(&shaders[CSTYPE_AURORA_LUT], cmd);
+	device->Barrier(GPUBarrier::Image(&scene.auroramap, scene.auroramap.desc.layout, ResourceState::UNORDERED_ACCESS), cmd);
+	device->BindUAV(&scene.auroramap, 0, cmd);
+	const uint32_t resolution = scene.auroramap.desc.width;
+	const uint32_t slices = std::max(1u, scene.aurora_update_interval);
+	PostProcess push;
+	push.resolution = XMUINT2(resolution, resolution);
+	push.resolution_rcp = XMFLOAT2(1.0f / resolution, 1.0f / resolution);
+	push.params0 = XMFLOAT4(float(uint32_t(scene.aurora_frame) % slices), float(slices), 0, 0);
+	device->PushConstants(&push, sizeof(push), cmd);
+	const uint32_t tile_rows = (resolution + 7) / 8;
+	device->Dispatch(tile_rows, (tile_rows + slices - 1) / slices, 1, cmd);
+	device->Barrier(GPUBarrier::Image(&scene.auroramap, ResourceState::UNORDERED_ACCESS, scene.auroramap.desc.layout), cmd);
+	scene.aurora_frame++;
+	device->EventEnd(cmd);
+	wi::profiler::EndRange(range);
+}
+
 void VolumetricClouds_Capture(
 	const wi::scene::Scene& scene,
 	CommandList cmd

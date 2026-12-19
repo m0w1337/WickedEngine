@@ -185,6 +185,7 @@ wi::vector<ShaderEntry> shaders = {
 	{"skyAtmosphere_cameraVolumeLutCS", wi::graphics::ShaderStage::CS },
 	{"skyAtmosphere_transmittanceLutCS", wi::graphics::ShaderStage::CS },
 	{"skyAtmosphere_skyViewLutCS", wi::graphics::ShaderStage::CS },
+	{"aurora_lutCS", wi::graphics::ShaderStage::CS },
 	{"skyAtmosphere_multiScatteredLuminanceLutCS", wi::graphics::ShaderStage::CS },
 	{"skyAtmosphere_skyLuminanceLutCS", wi::graphics::ShaderStage::CS },
 	{"screenspaceshadowCS", wi::graphics::ShaderStage::CS },

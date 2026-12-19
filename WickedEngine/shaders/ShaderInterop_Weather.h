@@ -382,7 +382,7 @@ struct alignas(16) ShaderWeather
 	float stars_visibility; // < 0: the stars follow the height of the sun (default), else 0 to 1
 	float moon_size; // its apex angle in degrees
 	float twilight; // 0 to 1: the blue of the high sky around sunrise and sunset
-	float padding_moon1;
+	int texture_aurora; // VoxelSandbox: the aurora of the sky (aurora_lutCS), hemi-octahedral; -1 when there is none
 
 	float sky_rotation_sin;
 	float sky_rotation_cos;
@@ -407,6 +407,12 @@ struct alignas(16) ShaderWeather
 	float rain_sway; // see WeatherComponent::rain_sway
 	float snow_depth; // see WeatherComponent::snow_depth
 	int texture_ice; // see WeatherComponent::iceMap
+
+	// VoxelSandbox: the aurora and the shimmer of the grid, see WeatherComponent::auroraStage
+	float aurora_stage;
+	float aurora_light;
+	float aurora_time;
+	float grid_shimmer;
 
 	ShaderFog fog;
 	ShaderWind wind;

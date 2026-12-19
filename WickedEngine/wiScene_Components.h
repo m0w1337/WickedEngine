@@ -2128,6 +2128,14 @@ namespace wi::scene
 		float twilight = 0; // 0 to 1: the blue of the high sky around sunrise and sunset
 		float starsVisibility = -1; // < 0: the stars follow the height of the sun, else 0 to 1
 		bool starsRotationFixed = false; // true: stars_rotation_quaternion is not taken from the sun light
+		// VoxelSandbox: the aurora (not serialized). Stage 0 (none) to 4 (the red-white cascades of the zenith), smoothly in
+		//	between: 1 a faint veil at the pole, 2 calm green bands, 3 moving blue-violet arcs with folds of rays. auroraLight
+		//	scales what the sky shows (0: the map of the aurora is not drawn at all), auroraTime moves it (seconds).
+		float auroraStage = 0;
+		float auroraLight = 0;
+		float auroraTime = 0;
+		// 0 to 1: the lines of the block grid shimmer on the blocks (SetBlockLight materials) where the grid is unstable
+		float gridShimmer = 0;
 
 		void Serialize(wi::Archive& archive, wi::ecs::EntitySerializer& seri);
 	};
