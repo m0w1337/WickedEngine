@@ -23,6 +23,9 @@ namespace wi
 		rtVelocity = {};
 		rtReflection = {};
 		rtReflection_render = {};
+		stereo_rtReflection = {};
+		stereo_rtReflection_render = {};
+		stereo_depthBuffer_Reflection_render = {};
 		rtRaytracedDiffuse = {};
 		rtSSR = {};
 		rtSceneCopy = {};
@@ -195,6 +198,26 @@ namespace wi
 		else
 		{
 			BindCameraCB_Eye(cmd);
+		}
+	}
+
+	void RenderPath3D::BindCameraCB_Reflection(CommandList cmd) const
+	{
+		if (IsStereoPrimary())
+		{
+			wi::renderer::BindCameraCB_Stereo(
+				camera_reflection,
+				camera_reflection_previous,
+				camera_reflection,
+				stereo_secondary->camera_reflection,
+				stereo_secondary->camera_reflection_previous,
+				stereo_secondary->camera_reflection,
+				cmd
+			);
+		}
+		else
+		{
+			wi::renderer::BindCameraCB(camera_reflection, camera_reflection_previous, camera_reflection, cmd);
 		}
 	}
 
@@ -439,7 +462,7 @@ namespace wi
 			desc.sample_count = getMSAASampleCount();
 			desc.layout = ResourceState::DEPTHSTENCIL;
 			desc.format = wi::renderer::format_depthbuffer_main;
-			desc.bind_flags = BindFlag::DEPTH_STENCIL;
+			desc.bind_flags = BindFlag::DEPTH_STENCIL | BindFlag::SHADER_RESOURCE; // (ResolveDepthMips)
 			if (stereo)
 			{
 				create_stereo_slice(desc, &RenderPath3D::stereo_depthBuffer_Main, depthBuffer_Main, "renderpath3D.stereo_depthBuffer_Main");
@@ -564,23 +587,43 @@ namespace wi
 				visibility_main.flags &= ~wi::renderer::Visibility::ALLOW_OCCLUSION_CULLING;
 			}
 			wi::renderer::UpdateVisibility(visibility_main);
-			if (IsStereoPrimary())
+
+			if (planar_reflection_occlusion && !scene->weather.IsOceanEnabled())
 			{
-				visibility_main.planar_reflection_visible = false; // not supported in stereo mode
+				uint64_t samples = 0;
+				ForEachStereoEye([&](const RenderPath3D& eye) { samples += const_cast<RenderPath3D&>(eye).ReadReflectorSamples(); });
+				// A few pixels between the grass are not worth it (0.01 to 0.02% of the image, that is about 30 x 30 pixels):
+				const uint64_t total = uint64_t(depthBuffer_Main.desc.width) * depthBuffer_Main.desc.height * depthBuffer_Main.desc.sample_count;
+				reflector_visible = samples > total / (reflector_visible ? 10000 : 5000);
+				visibility_main.planar_reflection_visible &= reflector_visible;
 			}
 		}
 
 		if (visibility_main.planar_reflection_visible)
 		{
-			// Frustum culling for planar reflections:
-			camera_reflection = *camera;
-			camera_reflection.jitter = XMFLOAT2(0, 0);
-			camera_reflection.Reflect(visibility_main.reflectionPlane);
-			if (getReflectionsEnabled())
+			const auto reflect = [&](CameraComponent& mirrored, const CameraComponent& source) {
+				mirrored = source;
+				mirrored.jitter = XMFLOAT2(0, 0);
+				if (mirrored.IsCustomProjectionEnabled())
+				{
+					// The mirrored camera sees left and right swapped, so the asymmetric projection of the eye of a headset is
+					//	turned around too. Otherwise its image doesn't contain the edge of the eye:
+					mirrored.Projection._31 *= -1;
+				}
+				mirrored.Reflect(visibility_main.reflectionPlane);
+			};
+			reflect(camera_reflection, *camera);
+			const bool stereo_culling = IsStereoPrimary() && stereo_culling_camera != nullptr;
+			if (stereo_culling)
+			{
+				reflect(stereo_culling_camera_reflection, *stereo_culling_camera);
+			}
+			// Frustum culling for planar reflections (the primary does it for both eyes):
+			if (getReflectionsEnabled() && !IsStereoSecondary())
 			{
 				visibility_reflection.layerMask = getLayerMask();
 				visibility_reflection.scene = scene;
-				visibility_reflection.camera = &camera_reflection;
+				visibility_reflection.camera = stereo_culling ? &stereo_culling_camera_reflection : &camera_reflection;
 				visibility_reflection.flags =
 					wi::renderer::Visibility::ALLOW_OBJECTS |
 					wi::renderer::Visibility::ALLOW_EMITTERS |
@@ -593,7 +636,10 @@ namespace wi
 
 		XMUINT2 internalResolution = GetInternalResolution();
 
-		UpdateFoveation();
+		if (!IsStereoSecondary())
+		{
+			UpdateFoveation(); // for both eyes
+		}
 
 		if (IsStereoSecondary())
 		{
@@ -906,6 +952,8 @@ namespace wi
 		// Keep a copy of last frame's depth buffer for temporal disocclusion checks, so swap with current one every frame:
 		std::swap(depthBuffer_Copy, depthBuffer_Copy1);
 
+		primitiveID_required = IsPrimitiveIDRequired();
+
 		visibilityResources.depthbuffer = &depthBuffer_Copy;
 		if (getMSAASampleCount() > 1)
 		{
@@ -922,13 +970,14 @@ namespace wi
 		camera->scissor = GetScissorInternalResolution();
 		camera->sample_count = depthBuffer_Main.desc.sample_count;
 		camera->shadercamera_options = SHADERCAMERA_OPTION_NONE;
-		camera->texture_primitiveID_index = device->GetDescriptorIndex(&rtPrimitiveID, SubresourceType::SRV);
+		camera->texture_primitiveID_index = primitiveID_required ? device->GetDescriptorIndex(&rtPrimitiveID, SubresourceType::SRV) : -1;
 		camera->texture_depth_index = device->GetDescriptorIndex(&depthBuffer_Copy, SubresourceType::SRV);
 		camera->texture_velocity_index = device->GetDescriptorIndex(&rtVelocity, SubresourceType::SRV);
 		camera->texture_normal_roughness_index = device->GetDescriptorIndex(&visibilityResources.texture_normal_roughness, SubresourceType::SRV);
 		camera->buffer_entitytiles_index = device->GetDescriptorIndex(&tiledLightResources.entityTiles, SubresourceType::SRV);
-		camera->texture_reflection_index = device->GetDescriptorIndex(&rtReflection, SubresourceType::SRV);
-		camera->texture_reflection_depth_index = device->GetDescriptorIndex(&depthBuffer_Reflection, SubresourceType::SRV);
+		// (without a reflection in this frame the texture holds an old one)
+		camera->texture_reflection_index = IsPlanarReflectionActive() ? device->GetDescriptorIndex(&rtReflection, SubresourceType::SRV) : -1;
+		camera->texture_reflection_depth_index = IsPlanarReflectionActive() ? device->GetDescriptorIndex(&depthBuffer_Reflection, SubresourceType::SRV) : -1;
 		camera->texture_refraction_index = device->GetDescriptorIndex(&rtSceneCopy, SubresourceType::SRV);
 		camera->texture_waterriples_index = device->GetDescriptorIndex(&rtWaterRipple, SubresourceType::SRV);
 		camera->texture_ao_index = device->GetDescriptorIndex(&rtAO, SubresourceType::SRV);
@@ -1154,14 +1203,16 @@ namespace wi
 			// Geometry is rendered for both eyes at once in stereo mode:
 			BindCameraCB_Geometry(cmd);
 
+			const Texture& depth_target = stereo ? stereo_depthBuffer_Main : depthBuffer_Main;
+			const RENDERPASS prepass = primitiveID_required ? RENDERPASS_PREPASS : RENDERPASS_PREPASS_DEPTHONLY;
 			RenderPassImage rp[] = {
 				RenderPassImage::DepthStencil(
-					stereo ? &stereo_depthBuffer_Main : &depthBuffer_Main,
+					&depth_target,
 					RenderPassImage::LoadOp::CLEAR,
 					RenderPassImage::StoreOp::STORE,
 					ResourceState::DEPTHSTENCIL,
 					ResourceState::DEPTHSTENCIL,
-					ResourceState::DEPTHSTENCIL
+					primitiveID_required ? ResourceState::DEPTHSTENCIL : ResourceState::SHADER_RESOURCE_COMPUTE
 				),
 				RenderPassImage::RenderTarget(
 					stereo ? &stereo_rtPrimitiveID_render : &rtPrimitiveID_render,
@@ -1171,7 +1222,7 @@ namespace wi
 					ResourceState::SHADER_RESOURCE_COMPUTE
 				),
 			};
-			device->RenderPassBegin(rp, arraysize(rp), cmd, stereo ? RenderPassFlags::STEREO : RenderPassFlags::NONE);
+			device->RenderPassBegin(rp, primitiveID_required ? 2 : 1, cmd, stereo ? RenderPassFlags::STEREO : RenderPassFlags::NONE);
 
 			device->EventBegin("Opaque Z-prepass", cmd);
 			auto range = wi::profiler::BeginRangeGPU("Z-Prepass", cmd);
@@ -1191,7 +1242,7 @@ namespace wi
 				device->BindViewports(1, &vp, cmd);
 				wi::renderer::DrawScene(
 					visibility_main,
-					RENDERPASS_PREPASS,
+					prepass,
 					cmd,
 					wi::renderer::DRAWSCENE_OPAQUE |
 					wi::renderer::DRAWSCENE_FOREGROUND_ONLY |
@@ -1205,7 +1256,7 @@ namespace wi
 			device->BindViewports(1, &vp, cmd);
 			wi::renderer::DrawScene(
 				visibility_main,
-				RENDERPASS_PREPASS,
+				prepass,
 				cmd,
 				drawscene_flags
 			);
@@ -1214,6 +1265,19 @@ namespace wi
 			device->EventEnd(cmd);
 
 			device->RenderPassEnd(cmd);
+
+			if (!primitiveID_required)
+			{
+				ForEachStereoEye([&](const RenderPath3D& eye) {
+					wi::renderer::ResolveDepthMips(
+						eye.depthBuffer_Copy,
+						eye.depthBuffer_Main,
+						visibility_main.IsForegroundObjectVisible() ? foreground_depth_range : 0,
+						cmd
+					);
+				});
+				device->Barrier(GPUBarrier::Image(&depth_target, ResourceState::SHADER_RESOURCE_COMPUTE, ResourceState::DEPTHSTENCIL), cmd);
+			}
 
 			if (wi::renderer::GetDebugMeshlets())
 			{
@@ -1280,26 +1344,22 @@ namespace wi
 		}
 
 		// Planar reflections depth prepass:
-		if (getReflectionsEnabled() && visibility_main.IsRequestedPlanarReflections())
+		if (IsPlanarReflectionActive())
 		{
 			cmd = device->BeginCommandList();
 			wi::jobsystem::Execute(ctx, [cmd, this](wi::jobsystem::JobArgs args) {
 
 				GraphicsDevice* device = wi::graphics::GetDevice();
 
-				wi::renderer::BindCameraCB(
-					camera_reflection,
-					camera_reflection_previous,
-					camera_reflection,
-					cmd
-				);
+				const bool stereo = IsStereoPrimary();
+				BindCameraCB_Reflection(cmd);
 
 				device->EventBegin("Planar reflections Z-Prepass", cmd);
 				auto range = wi::profiler::BeginRangeGPU("Planar Reflections Z-Prepass", cmd);
 
 				RenderPassImage rp[] = {
 					RenderPassImage::DepthStencil(
-						&depthBuffer_Reflection_render,
+						stereo ? &stereo_depthBuffer_Reflection_render : &depthBuffer_Reflection_render,
 						RenderPassImage::LoadOp::CLEAR,
 						RenderPassImage::StoreOp::STORE,
 						ResourceState::SHADER_RESOURCE,
@@ -1307,7 +1367,7 @@ namespace wi
 						ResourceState::SHADER_RESOURCE
 					)
 				};
-				device->RenderPassBegin(rp, arraysize(rp), cmd);
+				device->RenderPassBegin(rp, arraysize(rp), cmd, stereo ? RenderPassFlags::STEREO : RenderPassFlags::NONE);
 
 				Viewport vp;
 				vp.width = (float)depthBuffer_Reflection.GetDesc().width;
@@ -1328,18 +1388,21 @@ namespace wi
 
 				device->RenderPassEnd(cmd);
 
-				if (depthBuffer_Reflection_render.desc.sample_count > 1)
-				{
-					wi::renderer::ResolveMSAADepthBuffer(depthBuffer_Reflection, depthBuffer_Reflection_render, cmd);
-				}
+				ForEachStereoEye([&](const RenderPath3D& eye) {
+					if (eye.depthBuffer_Reflection_render.desc.sample_count > 1)
+					{
+						wi::renderer::ResolveMSAADepthBuffer(eye.depthBuffer_Reflection, eye.depthBuffer_Reflection_render, cmd);
+					}
 
-				if (scene->weather.IsRealisticSky() && scene->weather.IsRealisticSkyAerialPerspective())
-				{
-					wi::renderer::Postprocess_AerialPerspective(
-						aerialperspectiveResources_reflection,
-						cmd
-					);
-				}
+					if (scene->weather.IsRealisticSky() && scene->weather.IsRealisticSkyAerialPerspective())
+					{
+						wi::renderer::BindCameraCB(eye.camera_reflection, eye.camera_reflection_previous, eye.camera_reflection, cmd);
+						wi::renderer::Postprocess_AerialPerspective(
+							eye.aerialperspectiveResources_reflection,
+							cmd
+						);
+					}
+				});
 
 				wi::profiler::EndRange(range); // Planar Reflections
 				device->EventEnd(cmd);
@@ -1406,26 +1469,27 @@ namespace wi
 		}
 
 		// Planar reflections color pass:
-		if (getReflectionsEnabled() && visibility_main.IsRequestedPlanarReflections())
+		if (IsPlanarReflectionActive())
 		{
 			cmd = device->BeginCommandList();
 			wi::jobsystem::Execute(ctx, [cmd, this](wi::jobsystem::JobArgs args) {
 
 				GraphicsDevice* device = wi::graphics::GetDevice();
 
-				wi::renderer::BindCameraCB(
-					camera_reflection,
-					camera_reflection_previous,
-					camera_reflection,
-					cmd
-				);
-
-				wi::renderer::ComputeTiledLightCulling(
-					tiledLightResources_planarReflection,
-					visibility_reflection,
-					Texture(),
-					cmd
-				);
+				const bool stereo = IsStereoPrimary();
+				ForEachStereoEye([&](const RenderPath3D& eye) {
+					wi::renderer::BindCameraCB(eye.camera_reflection, eye.camera_reflection_previous, eye.camera_reflection, cmd);
+					wi::renderer::ComputeTiledLightCulling(
+						eye.tiledLightResources_planarReflection,
+						visibility_reflection,
+						Texture(),
+						cmd
+					);
+				});
+				BindCameraCB_Reflection(cmd);
+				const Texture* color_target = stereo ? &stereo_rtReflection_render : &rtReflection_render;
+				const Texture* depth_target = stereo ? &stereo_depthBuffer_Reflection_render : &depthBuffer_Reflection_render;
+				const RenderPassFlags pass_flags = stereo ? RenderPassFlags::STEREO : RenderPassFlags::NONE;
 
 				device->EventBegin("Planar reflections", cmd);
 				auto range = wi::profiler::BeginRangeGPU("Planar Reflections", cmd);
@@ -1434,15 +1498,15 @@ namespace wi
 				{
 					RenderPassImage rp[] = {
 						RenderPassImage::RenderTarget(
-							&rtReflection_render,
+							color_target,
 							RenderPassImage::LoadOp::CLEAR,
 							RenderPassImage::StoreOp::DONTCARE,
 							ResourceState::RENDERTARGET,
 							ResourceState::RENDERTARGET
 						),
-						RenderPassImage::Resolve(&rtReflection),
+						RenderPassImage::Resolve(stereo ? &stereo_rtReflection : &rtReflection),
 						RenderPassImage::DepthStencil(
-							&depthBuffer_Reflection_render,
+							depth_target,
 							RenderPassImage::LoadOp::LOAD,
 							RenderPassImage::StoreOp::STORE,
 							ResourceState::SHADER_RESOURCE,
@@ -1450,20 +1514,20 @@ namespace wi
 							ResourceState::SHADER_RESOURCE
 						),
 					};
-					device->RenderPassBegin(rp, arraysize(rp), cmd);
+					device->RenderPassBegin(rp, arraysize(rp), cmd, pass_flags);
 				}
 				else
 				{
 					RenderPassImage rp[] = {
 						RenderPassImage::RenderTarget(
-							&rtReflection_render,
+							color_target,
 							RenderPassImage::LoadOp::CLEAR,
 							RenderPassImage::StoreOp::STORE,
 							ResourceState::SHADER_RESOURCE,
 							ResourceState::SHADER_RESOURCE
 						),
 						RenderPassImage::DepthStencil(
-							&depthBuffer_Reflection_render,
+							depth_target,
 							RenderPassImage::LoadOp::LOAD,
 							RenderPassImage::StoreOp::STORE,
 							ResourceState::SHADER_RESOURCE,
@@ -1471,7 +1535,7 @@ namespace wi
 							ResourceState::SHADER_RESOURCE
 						),
 					};
-					device->RenderPassBegin(rp, arraysize(rp), cmd);
+					device->RenderPassBegin(rp, arraysize(rp), cmd, pass_flags);
 				}
 
 				Viewport vp;
@@ -1499,7 +1563,8 @@ namespace wi
 					wi::renderer::DRAWSCENE_SKIP_PLANAR_REFLECTION_OBJECTS
 				); // separate renderscene, to be drawn after opaque and transparent sort order
 
-				if (scene->weather.IsRealisticSky() && scene->weather.IsRealisticSkyAerialPerspective())
+				const bool aerial_perspective = scene->weather.IsRealisticSky() && scene->weather.IsRealisticSkyAerialPerspective();
+				if (aerial_perspective && !stereo)
 				{
 					// Blend Aerial Perspective on top:
 					device->EventBegin("Aerial Perspective Reflection Blend", cmd);
@@ -1510,10 +1575,31 @@ namespace wi
 					device->EventEnd(cmd);
 				}
 
-				wi::renderer::DrawSoftParticles(visibility_reflection, false, cmd);
-				wi::renderer::DrawSpritesAndFonts(*scene, camera_reflection, false, cmd);
+				if (!stereo)
+				{
+					// (their shaders don't know the eyes)
+					wi::renderer::DrawSoftParticles(visibility_reflection, false, cmd);
+					wi::renderer::DrawSpritesAndFonts(*scene, camera_reflection, false, cmd);
+				}
 
 				device->RenderPassEnd(cmd);
+
+				if (aerial_perspective && stereo)
+				{
+					// The eyes have different textures, so it is blended for each of them:
+					ForEachStereoEye([&](const RenderPath3D& eye) {
+						RenderPassImage rp[] = {
+							RenderPassImage::RenderTarget(&eye.rtReflection, RenderPassImage::LoadOp::LOAD),
+						};
+						device->RenderPassBegin(rp, arraysize(rp), cmd);
+						device->BindViewports(1, &vp, cmd);
+						wi::image::Params fx;
+						fx.enableFullScreen();
+						fx.blendFlag = BLENDMODE_PREMULTIPLIED;
+						wi::image::Draw(&eye.aerialperspectiveResources_reflection.texture_output, fx, cmd);
+						device->RenderPassEnd(cmd);
+					});
+				}
 
 				wi::profiler::EndRange(range); // Planar Reflections
 				device->EventEnd(cmd);
@@ -2097,7 +2183,7 @@ namespace wi
 		vp.max_depth = 1;
 		device->BindViewports(1, &vp, cmd);
 
-		RenderPassImage rp[3];
+		RenderPassImage rp[4];
 		uint32_t rp_count = 0;
 		if (getMSAASampleCount() > 1)
 		{
@@ -2156,7 +2242,18 @@ namespace wi
 			RenderSceneMIPChain(cmd);
 		}
 
-		device->RenderPassBegin(rp, rp_count, cmd);
+		if (rtFoveation.IsValid())
+		{
+			rp[rp_count++] = RenderPassImage::ShadingRateSource(&rtFoveation);
+		}
+		const uint32_t reflector_query = device->GetBufferIndex();
+		const bool count_reflector = reflector_queries.IsValid() && visibility_main.IsTransparentsVisible();
+		if (count_reflector)
+		{
+			device->QueryReset(&reflector_queries, reflector_query, 1, cmd);
+		}
+		device->RenderPassBegin(rp, rp_count, count_reflector ? &reflector_queries : nullptr, cmd);
+		device->BindShadingRate(ShadingRate::RATE_1X1, cmd, ShadingRate::RATE_1X1); // only the water and the particles use the image
 
 		// Transparent scene
 		if (visibility_main.IsTransparentsVisible())
@@ -2168,6 +2265,10 @@ namespace wi
 			vp.min_depth = 0;
 			vp.max_depth = 1;
 			device->BindViewports(1, &vp, cmd);
+			if (count_reflector)
+			{
+				device->QueryBegin(&reflector_queries, reflector_query, cmd);
+			}
 			wi::renderer::DrawScene(
 				visibility_main,
 				RENDERPASS_MAIN,
@@ -2176,6 +2277,11 @@ namespace wi
 				wi::renderer::DRAWSCENE_TESSELLATION |
 				wi::renderer::DRAWSCENE_MAINCAMERA
 			);
+			if (count_reflector)
+			{
+				device->QueryEnd(&reflector_queries, reflector_query, cmd);
+				reflector_counted[reflector_query] = true;
+			}
 
 			if (visibility_main.IsForegroundObjectVisible())
 			{
@@ -2202,6 +2308,7 @@ namespace wi
 			wi::profiler::EndRange(range); // Transparent Scene
 		}
 
+		device->BindShadingRate(ShadingRate::RATE_1X1, cmd, ShadingRate::RATE_1X1);
 		wi::renderer::DrawDebugWorld(*scene, *camera, *this, cmd);
 
 		wi::renderer::DrawWireframeOverlay(visibility_main, wi::enums::RENDERPASS_MAIN, cmd);
@@ -2209,6 +2316,7 @@ namespace wi
 		wi::renderer::DrawLightVisualizers(visibility_main, cmd);
 
 		wi::renderer::DrawSoftParticles(visibility_main, false, cmd);
+		device->BindShadingRate(ShadingRate::RATE_1X1, cmd, ShadingRate::RATE_1X1);
 		wi::renderer::DrawGaussianSplats(*scene, *camera, cmd);
 		wi::renderer::DrawSpritesAndFonts(*scene, *camera, false, cmd);
 
@@ -2249,7 +2357,13 @@ namespace wi
 
 		device->RenderPassEnd(cmd);
 
+		if (count_reflector)
+		{
+			device->QueryResolve(&reflector_queries, reflector_query, 1, &reflector_samples[reflector_query], 0, cmd);
+		}
+
 		// Distortion particles:
+		auto range_distortion = wi::profiler::BeginRangeGPU("Distortion and Scene Copy", cmd);
 		{
 			if (rtWaterRipple.IsValid())
 			{
@@ -2300,6 +2414,7 @@ namespace wi
 		}
 
 		wi::renderer::Postprocess_Downsample4x(rtMain, rtSceneCopy, cmd);
+		wi::profiler::EndRange(range_distortion);
 	}
 	void RenderPath3D::RenderPostprocessChain(CommandList cmd) const
 	{
@@ -3067,7 +3182,15 @@ namespace wi
 			if (internalResolution.x == 0 || internalResolution.y == 0)
 				return;
 
+			if (IsStereoSecondary())
+			{
+				CreateStereoReflectionSlices(); // of the arrays of the primary
+				return;
+			}
+			const bool stereo = IsStereoPrimary();
+
 			TextureDesc desc;
+			desc.array_size = stereo ? 2 : 1;
 			desc.format = wi::renderer::format_rendertarget_main;
 			desc.width = uint32_t((float)internalResolution.x * planarReflectionResolutionScale);
 			desc.height = uint32_t((float)internalResolution.y * planarReflectionResolutionScale);
@@ -3082,15 +3205,35 @@ namespace wi
 			{
 				desc.bind_flags = BindFlag::RENDER_TARGET | BindFlag::SHADER_RESOURCE;
 			}
-			device->CreateTexture(&desc, nullptr, &rtReflection_render);
-			device->SetName(&rtReflection_render, "renderpath3D.rtReflection_render");
+			device->CreateTexture(&desc, nullptr, stereo ? &stereo_rtReflection_render : &rtReflection_render);
+			device->SetName(stereo ? &stereo_rtReflection_render : &rtReflection_render, "renderpath3D.rtReflection_render");
 
 			desc.misc_flags = ResourceMiscFlag::NONE;
 			desc.bind_flags = BindFlag::DEPTH_STENCIL | BindFlag::SHADER_RESOURCE;
 			desc.format = wi::renderer::format_depthbuffer_main;
 			desc.layout = ResourceState::SHADER_RESOURCE;
-			device->CreateTexture(&desc, nullptr, &depthBuffer_Reflection_render);
-			device->SetName(&depthBuffer_Reflection_render, "renderpath3D.depthBuffer_Reflection_render");
+			device->CreateTexture(&desc, nullptr, stereo ? &stereo_depthBuffer_Reflection_render : &depthBuffer_Reflection_render);
+			device->SetName(stereo ? &stereo_depthBuffer_Reflection_render : &depthBuffer_Reflection_render, "renderpath3D.depthBuffer_Reflection_render");
+
+			if (stereo)
+			{
+				if (desc.sample_count > 1)
+				{
+					desc.sample_count = 1;
+					desc.format = wi::renderer::format_rendertarget_main;
+					desc.bind_flags = BindFlag::RENDER_TARGET | BindFlag::SHADER_RESOURCE;
+					device->CreateTexture(&desc, nullptr, &stereo_rtReflection);
+					device->SetName(&stereo_rtReflection, "renderpath3D.stereo_rtReflection");
+				}
+				else
+				{
+					stereo_rtReflection = stereo_rtReflection_render;
+				}
+				ForEachStereoEye([](const RenderPath3D& eye) {
+					const_cast<RenderPath3D&>(eye).CreateStereoReflectionSlices();
+				});
+				return;
+			}
 
 			if (desc.sample_count > 1)
 			{
@@ -3120,7 +3263,73 @@ namespace wi
 			depthBuffer_Reflection_render = {};
 			depthBuffer_Reflection = {};
 			tiledLightResources_planarReflection = {};
+			stereo_rtReflection_render = {};
+			stereo_rtReflection = {};
+			stereo_depthBuffer_Reflection_render = {};
 		}
+	}
+	void RenderPath3D::CreateStereoReflectionSlices()
+	{
+		const RenderPath3D& owner = IsStereoSecondary() ? *stereo_primary : *this;
+		if (!owner.stereo_rtReflection.IsValid())
+			return; // the primary comes later and makes them
+		GraphicsDevice* device = wi::graphics::GetDevice();
+		const uint32_t slice = IsStereoSecondary() ? 1 : 0;
+		device->CreateTextureSlice(&owner.stereo_rtReflection, slice, &rtReflection);
+		device->CreateTextureSlice(&owner.stereo_depthBuffer_Reflection_render, slice, &depthBuffer_Reflection_render);
+		if (owner.stereo_depthBuffer_Reflection_render.desc.sample_count > 1)
+		{
+			TextureDesc desc;
+			desc.width = owner.stereo_rtReflection.desc.width;
+			desc.height = owner.stereo_rtReflection.desc.height;
+			desc.format = Format::R16_UNORM;
+			desc.bind_flags = BindFlag::UNORDERED_ACCESS | BindFlag::SHADER_RESOURCE;
+			device->CreateTexture(&desc, nullptr, &depthBuffer_Reflection);
+			device->SetName(&depthBuffer_Reflection, "renderpath3D.depthBuffer_Reflection");
+		}
+		else
+		{
+			depthBuffer_Reflection = depthBuffer_Reflection_render;
+		}
+		wi::renderer::CreateTiledLightResources(tiledLightResources_planarReflection, XMUINT2(depthBuffer_Reflection.desc.width, depthBuffer_Reflection.desc.height));
+	}
+	uint64_t RenderPath3D::ReadReflectorSamples()
+	{
+		GraphicsDevice* device = wi::graphics::GetDevice();
+		if (!reflector_queries.IsValid())
+		{
+			GPUQueryHeapDesc desc;
+			desc.type = GpuQueryType::OCCLUSION;
+			desc.query_count = arraysize(reflector_samples);
+			device->CreateQueryHeap(&desc, &reflector_queries);
+			GPUBufferDesc buffer;
+			buffer.usage = Usage::READBACK;
+			buffer.size = sizeof(uint64_t);
+			for (GPUBuffer& result : reflector_samples)
+			{
+				device->CreateBuffer(&buffer, nullptr, &result);
+				device->SetName(&result, "renderpath3D.reflector_samples");
+			}
+		}
+		// The oldest result, this frame writes the next one there:
+		const uint32_t index = device->GetBufferIndex();
+		const bool counted = reflector_counted[index];
+		reflector_counted[index] = false;
+		return counted && reflector_samples[index].mapped_data != nullptr ? *(const uint64_t*)reflector_samples[index].mapped_data : 0;
+	}
+	bool RenderPath3D::IsPrimitiveIDRequired() const
+	{
+		return
+			visibility_shading_in_compute ||
+			visibilityResources.IsValid() ||
+			rtVelocity.IsValid() ||
+			reprojectedDepth.IsValid() ||
+			meshblendResources.IsValid() ||
+			(getMeshBlendEnabled() && visibility_main.IsMeshBlendVisible()) ||
+			getAO() == AO_RTAO ||
+			wi::renderer::GetSurfelGIEnabled() ||
+			wi::renderer::GetDebugMeshlets()
+			;
 	}
 	void RenderPath3D::setPlanarReflectionQuality(float resolutionScale, uint32_t msaaSampleCount)
 	{
@@ -3305,11 +3514,14 @@ namespace wi
 			cmd
 		);
 
-		wi::renderer::Visibility_Prepare(
-			visibilityResources,
-			rtPrimitiveID_render,
-			cmd
-		);
+		if (primitiveID_required)
+		{
+			wi::renderer::Visibility_Prepare(
+				visibilityResources,
+				rtPrimitiveID_render,
+				cmd
+			);
+		}
 
 		wi::renderer::ComputeTiledLightCulling(
 			tiledLightResources,
@@ -3615,6 +3827,11 @@ namespace wi
 			!device->CheckCapability(GraphicsDeviceCapability::VARIABLE_RATE_SHADING_TIER2))
 		{
 			stereo_rtShadingRate = {};
+			rtFoveation = {};
+			if (stereo_secondary != nullptr)
+			{
+				stereo_secondary->rtFoveation = {};
+			}
 			return;
 		}
 		const XMUINT2 resolution = GetInternalResolution();
@@ -3684,6 +3901,8 @@ namespace wi
 		desc.layout = ResourceState::SHADING_RATE_SOURCE;
 		device->CreateTexture(&desc, initdata, &stereo_rtShadingRate);
 		device->SetName(&stereo_rtShadingRate, "renderpath3D.stereo_rtShadingRate");
+		device->CreateTextureSlice(&stereo_rtShadingRate, 0, &rtFoveation);
+		device->CreateTextureSlice(&stereo_rtShadingRate, 1, &stereo_secondary->rtFoveation);
 		wilog("[RenderPath3D] foveated shading: %ux%u tiles of %u pixels, eye centers (%.2f, %.2f) and (%.2f, %.2f)",
 			width, height, tile, centers.x, centers.y, centers.z, centers.w);
 	}

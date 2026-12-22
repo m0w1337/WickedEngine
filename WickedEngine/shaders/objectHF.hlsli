@@ -661,6 +661,21 @@ inline float2 DecodeEdgeDistance(float2 encoded)
 	return encoded - IsEdgeConcave(encoded) * EDGE_BEVEL_CONCAVE_OFFSET;
 }
 
+// VoxelSandbox: the thing a hand aims at takes on the color of the glow and shines in it: what lies in the upright cylinder
+//	place (its middle, its radius); glow: the color and half its height (WeatherComponent::focusPlace). Called once for each
+//	hand, not in a loop: an index into the weather made the Vulkan driver compile every material for minutes.
+void FocusGlow(float3 P, float4 place, float4 glow, inout half4 base_color, inout half3 emissive)
+{
+	const float strength = max(glow.r, max(glow.g, glow.b));
+	[branch]
+	if (strength > 0)
+	{
+		const float inside = smoothstep(1, 0.8, length(P.xz - place.xz) / place.w) * step(abs(P.y - place.y), glow.w);
+		base_color.rgb = lerp(base_color.rgb, half3(glow.rgb / strength), half(saturate(strength * 0.6) * inside));
+		emissive += half3(glow.rgb * inside * (0.25 + dot(base_color.rgb, 0.33)));
+	}
+}
+
 // VoxelSandbox: where the grid of the world is unstable (docs/LORE_TECH_PLAN.md §5.2), the lines of the block grid
 //	(0.5 m) glow faintly on the faces of the blocks, in patches that drift up and flicker block by block. amount: 0 to 1
 //	(ShaderWeather::grid_shimmer). N: the normal of the face, picks the two directions of the lines.
@@ -3311,6 +3326,9 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	{
 		surface.emissiveColor += GridShimmer(surface.P, normalize(input.nor), GetWeather().grid_shimmer, GetTime());
 	}
+	// VoxelSandbox: the thing a hand aims at glows (FocusGlow), the left and the right hand
+	FocusGlow(surface.P, GetWeather().focus_place[0], GetWeather().focus_glow[0], surface.baseColor, surface.emissiveColor);
+	FocusGlow(surface.P, GetWeather().focus_place[1], GetWeather().focus_glow[1], surface.baseColor, surface.emissiveColor);
 #endif
 
 	surface.pixel = pixel;
@@ -3579,7 +3597,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	}
 	else
 	{
-		// Without matching planar reflections (stereo rendering, different water elevations, or underwater),
+		// Without matching planar reflections (different water elevations, or underwater),
 		// start from the global sky cubemap and layer fast per-eye SSR of trees, banks, and cliffs:
 		half3 water_refl = EnvironmentReflection_Global(surface);
 		[branch]

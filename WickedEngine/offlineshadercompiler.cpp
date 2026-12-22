@@ -281,6 +281,7 @@ wi::vector<ShaderEntry> shaders = {
 	{"emittedparticlePS_soft_distortion", wi::graphics::ShaderStage::PS },
 	{"downsampleDepthBuffer4xPS", wi::graphics::ShaderStage::PS },
 	{"emittedparticlePS_simple", wi::graphics::ShaderStage::PS },
+	{"emittedparticleCubePS", wi::graphics::ShaderStage::PS },
 	{"cubeMapPS", wi::graphics::ShaderStage::PS },
 	{"circlePS", wi::graphics::ShaderStage::PS },
 	{"captureImpostorPS", wi::graphics::ShaderStage::PS },
@@ -295,6 +296,7 @@ wi::vector<ShaderEntry> shaders = {
 
 	{"hairparticleVS", wi::graphics::ShaderStage::VS },
 	{"emittedparticleVS", wi::graphics::ShaderStage::VS },
+	{"emittedparticleCubeVS", wi::graphics::ShaderStage::VS },
 	{"emittedparticleVS_shadow", wi::graphics::ShaderStage::VS },
 	{"imageVS", wi::graphics::ShaderStage::VS },
 	{"voxelVS", wi::graphics::ShaderStage::VS },
@@ -537,6 +539,11 @@ int main(int argc, char* argv[])
 		shaders.back().permutations.emplace_back().defines = x;
 		shaders.back().permutations.back().defines.push_back("TRANSPARENT");
 	}
+
+	// permutations for depthResolveCS:
+	shaders.push_back({ "depthResolveCS", wi::graphics::ShaderStage::CS });
+	shaders.back().permutations.emplace_back();
+	shaders.back().permutations.emplace_back().defines = { "DEPTH_MSAA" };
 
 	// permutations for visibility_analyzeCS:
 	shaders.push_back({ "visibility_analyzeCS", wi::graphics::ShaderStage::CS });

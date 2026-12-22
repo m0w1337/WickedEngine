@@ -20,7 +20,7 @@ void main( uint3 DTid : SV_DispatchThreadID )
 
 	// Create draw argument buffer
 	IndirectDrawArgsInstanced draw;
-	draw.VertexCountPerInstance = 4;
+	draw.VertexCountPerInstance = (xEmitterOptions & EMITTER_OPTION_BIT_CUBES) ? 14 : 4;
 	draw.InstanceCount = culled_count;
 	draw.StartVertexLocation = 0;
 	draw.StartInstanceLocation = 0;

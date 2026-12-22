@@ -50,7 +50,7 @@ void main(uint3 DTid : SV_DispatchThreadID, uint Gid : SV_GroupIndex)
 	const float lifeOpa = opacityCurveTex.SampleLevel(sampler_linear_clamp, lifeLerp, 0);
 
 	// integrate:
-	particle.force += xParticleGravity;
+	particle.force += (xEmitterOptions & EMITTER_OPTION_BIT_SPH_ENABLED) ? xParticleGravity : xParticleGravity * particle.mass;
 	particle.velocity += particle.force * dt;
 	particle.position += particle.velocity * dt;
 

@@ -328,6 +328,39 @@ struct RenderQueue
 	{
 		std::sort(batches.begin(), batches.end(), std::less<RenderBatch>());
 	}
+	// Opaque sorting for the depth prepass: strictly front to back, because hidden alpha tested triangles (leaves) are only cheap
+	//	when the depth in front of them is already there. With sort_opaque() that order only exists between the instances of one
+	//	mesh. The instances of a mesh stay together for batching, the nearest one decides about their place.
+	inline void sort_front_to_back()
+	{
+		static thread_local wi::unordered_map<uint32_t, uint32_t> nearest;
+		static thread_local wi::vector<std::pair<uint64_t, RenderBatch>> sorted;
+		nearest.clear();
+		sorted.clear();
+		for (const RenderBatch& batch : batches)
+		{
+			const uint32_t distance = batch.distance; // half floats that aren't negative have the order of their bits
+			auto it = nearest.find(batch.meshIndex);
+			if (it == nearest.end())
+			{
+				nearest[batch.meshIndex] = distance;
+			}
+			else
+			{
+				it->second = std::min(it->second, distance);
+			}
+		}
+		sorted.reserve(batches.size());
+		for (const RenderBatch& batch : batches)
+		{
+			sorted.emplace_back((uint64_t(nearest[batch.meshIndex]) << 48ull) | (uint64_t(batch.meshIndex & 0xFFFFFF) << 24ull) | (uint64_t(batch.lod_override) << 16ull) | uint64_t(batch.distance), batch);
+		}
+		std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+		for (size_t i = 0; i < sorted.size(); ++i)
+		{
+			batches[i] = sorted[i].second;
+		}
+	}
 	inline bool empty() const
 	{
 		return batches.empty();
@@ -1205,6 +1238,8 @@ void LoadShaders()
 		wi::jobsystem::Execute(raytracing_ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_RAYTRACE], "raytraceCS.cso"); });
 	}
 
+	wi::jobsystem::Execute(ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_DEPTHRESOLVE], "depthResolveCS.cso"); });
+	wi::jobsystem::Execute(ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_DEPTHRESOLVE_MSAA], "depthResolveCS.cso", ShaderModel::SM_6_0, { "DEPTH_MSAA" }); });
 	wi::jobsystem::Execute(ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_VISIBILITY_ANALYZE], "visibility_analyzeCS.cso"); });
 	wi::jobsystem::Execute(ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_VISIBILITY_ANALYZE_MSAA], "visibility_analyzeCS.cso", ShaderModel::SM_6_0, { "PRIMITIVEID_MSAA" }); });
 	wi::jobsystem::Execute(ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_VISIBILITY_RESOLVE_UNIFORM], "visibility_resolveCS.cso", ShaderModel::SM_6_0, {"PRIMITIVEID_UNIFORM"}); });
@@ -3179,7 +3214,7 @@ void RenderMeshes(
 	const bool wireframe_overlay = flags & DRAWSCENE_WIREFRAME_OVERLAY;
 	const bool wireframe = wireframe_overlay || (IsWireRender() && GetWireframeMode() != WIREFRAME_OVERLAY);
 	const bool shadowRendering = renderPass == RENDERPASS_SHADOW;
-	const bool stencil_usage = renderPass == RENDERPASS_PREPASS || (renderPass == RENDERPASS_MAIN && (flags & DRAWSCENE_TRANSPARENT));
+	const bool stencil_usage = renderPass == RENDERPASS_PREPASS || renderPass == RENDERPASS_PREPASS_DEPTHONLY || (renderPass == RENDERPASS_MAIN && (flags & DRAWSCENE_TRANSPARENT));
 	const bool mesh_shader = IsMeshShaderAllowed() && (renderPass == RENDERPASS_PREPASS || renderPass == RENDERPASS_PREPASS_DEPTHONLY || renderPass == RENDERPASS_MAIN || renderPass == RENDERPASS_SHADOW || renderPass == RENDERPASS_RAINBLOCKER);
 	const bool shading_rate_usage = (renderPass == RENDERPASS_MAIN || renderPass == RENDERPASS_ENVMAPCAPTURE) && device->CheckCapability(GraphicsDeviceCapability::VARIABLE_RATE_SHADING);
 
@@ -3265,6 +3300,7 @@ void RenderMeshes(
 			{
 				if (
 					renderPass == RENDERPASS_PREPASS ||
+					renderPass == RENDERPASS_PREPASS_DEPTHONLY ||
 					renderPass == RENDERPASS_SHADOW ||
 					renderPass == RENDERPASS_RAINBLOCKER
 					)
@@ -3381,7 +3417,10 @@ void RenderMeshes(
 
 			if (shading_rate_usage)
 			{
-				device->BindShadingRate(material.shadingRate, cmd, material.shadingRateLimit);
+				// The transparent pass uses the image of the foveated shading only for the water: a large surface with an
+				//	expensive shader. Everything else there (glass, panels with text) stays at the full rate.
+				const bool full_rate = renderPass == RENDERPASS_MAIN && (filterMask & FILTER_TRANSPARENT) && !material.HasPlanarReflection();
+				device->BindShadingRate(material.shadingRate, cmd, full_rate ? ShadingRate::RATE_1X1 : material.shadingRateLimit);
 			}
 
 			ObjectPushConstants push;
@@ -5051,6 +5090,7 @@ void UpdatePerFrameData(
 			if (light.IsSoftFalloff())
 			{
 				shaderentity.SetFlags(ENTITY_FLAG_LIGHT_SOFT_FALLOFF);
+				shaderentity.SetConeAngleCos(light.soft_distance); // (a point light has no cone)
 			}
 			if (light.IsCastingShadow())
 			{
@@ -6238,7 +6278,7 @@ void DrawSoftParticles(
 			{
 				emitter.Draw(*material, cmd);
 			}
-			else if (!distortion && (emitter.shaderType == wi::EmittedParticleSystem::SOFT || emitter.shaderType == wi::EmittedParticleSystem::SOFT_LIGHTING || emitter.shaderType == wi::EmittedParticleSystem::SIMPLE || IsWireRender()))
+			else if (!distortion && (emitter.shaderType == wi::EmittedParticleSystem::SOFT || emitter.shaderType == wi::EmittedParticleSystem::SOFT_LIGHTING || emitter.shaderType == wi::EmittedParticleSystem::SIMPLE || emitter.shaderType == wi::EmittedParticleSystem::CUBE || IsWireRender()))
 			{
 				emitter.Draw(*material, cmd);
 			}
@@ -7459,6 +7499,10 @@ void DrawScene(
 			if (transparent)
 			{
 				renderQueue.sort_transparent();
+			}
+			else if ((renderPass == RENDERPASS_PREPASS || renderPass == RENDERPASS_PREPASS_DEPTHONLY))
+			{
+				renderQueue.sort_front_to_back();
 			}
 			else
 			{
@@ -10469,6 +10513,36 @@ void ComputeTiledLightCulling(
 }
 
 
+void ResolveDepthMips(const Texture& dst, const Texture& src, float foreground_depth_range, CommandList cmd)
+{
+	device->EventBegin("ResolveDepthMips", cmd);
+	auto range = wi::profiler::BeginRangeGPU("Depth Resolve", cmd);
+
+	assert(dst.desc.mip_levels >= 5);
+	device->BindResource(&src, 0, cmd);
+	for (int mip = 0; mip < 5; ++mip)
+	{
+		device->BindUAV(&dst, mip, cmd, mip);
+	}
+	device->Barrier(GPUBarrier::Image(&dst, dst.desc.layout, ResourceState::UNORDERED_ACCESS), cmd);
+
+	struct DepthResolvePush // in depthResolveCS.hlsl
+	{
+		XMUINT2 resolution;
+		float foreground_depth_range;
+		float padding;
+	} push = {};
+	push.resolution = XMUINT2(src.desc.width, src.desc.height);
+	push.foreground_depth_range = foreground_depth_range;
+	device->BindComputeShader(&shaders[src.desc.sample_count > 1 ? CSTYPE_DEPTHRESOLVE_MSAA : CSTYPE_DEPTHRESOLVE], cmd);
+	device->PushConstants(&push, sizeof(push), cmd);
+	device->Dispatch((src.desc.width + 15) / 16, (src.desc.height + 15) / 16, 1, cmd);
+
+	device->Barrier(GPUBarrier::Image(&dst, ResourceState::UNORDERED_ACCESS, dst.desc.layout), cmd);
+
+	wi::profiler::EndRange(range);
+	device->EventEnd(cmd);
+}
 void ResolveMSAADepthBuffer(const Texture& dst, const Texture& src, CommandList cmd)
 {
 	device->EventBegin("ResolveMSAADepthBuffer", cmd);

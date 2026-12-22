@@ -1523,6 +1523,7 @@ namespace wi::scene
 		XMFLOAT4 rotation = XMFLOAT4(0, 0, 0, 1);
 		XMFLOAT3 scale = XMFLOAT3(1, 1, 1);
 		int maskTexDescriptor = -1;
+		float soft_distance = 2; // SOFT_FALLOFF: the light is even up to about this distance (attenuation_pointlight_soft)
 
 		mutable OcclusionResult occlusion;
 
@@ -2136,6 +2137,10 @@ namespace wi::scene
 		float auroraTime = 0;
 		// 0 to 1: the lines of the block grid shimmer on the blocks (SetBlockLight materials) where the grid is unstable
 		float gridShimmer = 0;
+		// What the hands aim at glows itself, for each hand: the middle of an upright cylinder around it and its radius,
+		//	and the color of the glow (0: none) with half the height of the cylinder
+		XMFLOAT4 focusPlace[2] = {};
+		XMFLOAT4 focusGlow[2] = {};
 
 		void Serialize(wi::Archive& archive, wi::ecs::EntitySerializer& seri);
 	};

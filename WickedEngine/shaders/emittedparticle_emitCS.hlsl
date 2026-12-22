@@ -31,7 +31,7 @@ void main(uint3 DTid : SV_DispatchThreadID)
 	const float4x4 worldMatrix = location.transform.GetMatrix();
 	float3 emitPos = 0;
 	float3 nor = 0;
-	float3 velocity = xParticleVelocity;
+	float3 velocity = xParticleVelocity + location.velocity;
 	float4 baseColor = EmitterGetMaterial().GetBaseColor() * unpack_rgba(location.color);
 		
 #ifdef EMIT_FROM_MESH
@@ -167,16 +167,16 @@ void main(uint3 DTid : SV_DispatchThreadID)
 		return;
 	}
 
-	float particleStartingSize = xParticleSize + xParticleSize * (rng.next_float() - 0.5f) * xParticleRandomFactor;
+	float particleStartingSize = (xParticleSize + xParticleSize * (rng.next_float() - 0.5f) * xParticleRandomFactor) * location.size_scale;
 
 	// create new particle:
 	Particle particle;
 	particle.position = pos;
 	particle.force = 0;
-	particle.mass = xParticleMass;
+	particle.mass = (xEmitterOptions & EMITTER_OPTION_BIT_SPH_ENABLED) ? xParticleMass : location.gravity_scale;
 	particle.velocity = velocity + (nor + (float3(rng.next_float(), rng.next_float(), rng.next_float()) - 0.5f) * xParticleRandomFactor) * xParticleNormalFactor;
 	particle.rotation_rotationVelocity = pack_half2(float2((rng.next_float() - 0.5f) * xParticleRandomFactor * PI * 2, xParticleRotation * (rng.next_float() - 0.5f) * (1 + xParticleRandomFactor)));
-	particle.maxLife = xParticleLifeSpan + xParticleLifeSpan * (rng.next_float() - 0.5f) * xParticleLifeSpanRandomness;
+	particle.maxLife = (xParticleLifeSpan + xParticleLifeSpan * (rng.next_float() - 0.5f) * xParticleLifeSpanRandomness) * location.life_scale;
 	particle.life = particle.maxLife;
 	particle.sizeBeginEnd = float2(particleStartingSize, particleStartingSize * xParticleScaling);
 

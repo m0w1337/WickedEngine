@@ -27,6 +27,7 @@ namespace wi
 			SOFT_DISTORTION,
 			SIMPLE,
 			SOFT_LIGHTING,
+			CUBE, // cubes along the axes of the world instead of billboards, see emittedparticleCubeVS.hlsl
 			PARTICLESHADERTYPE_COUNT,
 		};
 
@@ -72,6 +73,13 @@ namespace wi
 		void Burst(int num);
 		void Burst(int num, const XMFLOAT3& position, const wi::Color& color = wi::Color::White());
 		void Burst(int num, const XMFLOAT4X4& transform, const wi::Color& color = wi::Color::White());
+		// What the particles of one burst have different from the others of the emitter
+		struct BurstVariation
+		{
+			float size = 1, life = 1, gravity = 1; // times the values of the emitter
+			XMFLOAT3 velocity = {}; // added to the one of the emitter
+		};
+		void Burst(int num, const XMFLOAT4X4& transform, const wi::Color& color, const BurstVariation& variation);
 		void Restart();
 
 		// Must have a transform and material component, but mesh is optional

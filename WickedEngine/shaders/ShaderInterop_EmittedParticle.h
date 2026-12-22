@@ -7,7 +7,7 @@
 struct Particle
 {
 	float3 position;
-	float mass;
+	float mass; // (in the SPH simulation; else how much of the gravity of the emitter the particle feels)
 	float3 force;
 	uint rotation_rotationVelocity;
 	float3 velocity;
@@ -35,6 +35,7 @@ enum EMITTER_OPTIONS
 	EMITTER_OPTION_BIT_COLLIDERS_DISABLED = 1 << 3,
 	EMITTER_OPTION_BIT_USE_RAIN_BLOCKER = 1 << 4,
 	EMITTER_OPTION_BIT_TAKE_COLOR_FROM_MESH = 1 << 5,
+	EMITTER_OPTION_BIT_CUBES = 1 << 6,
 };
 
 CBUFFER(EmittedParticleCB, CBSLOT_OTHER_EMITTEDPARTICLE)
@@ -96,8 +97,11 @@ struct EmitLocation
 	ShaderTransform transform;
 	uint count;
 	uint color;
-	int padding0;
-	int padding1;
+	float size_scale;
+	float life_scale;
+
+	float3 velocity; // added to the one of the emitter
+	float gravity_scale;
 };
 
 static const uint THREADCOUNT_MESH_SHADER = 32;

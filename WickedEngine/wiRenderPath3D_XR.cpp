@@ -83,6 +83,10 @@ namespace wi
 				view.angle_down = -view.angle_up;
 				view.angle_right = std::atan(std::tan(view.angle_up) * aspect);
 				view.angle_left = -view.angle_right;
+				if (fallback_inner_angle > 0)
+				{
+					(i == 0 ? view.angle_right : view.angle_left) = i == 0 ? fallback_inner_angle : -fallback_inner_angle;
+				}
 			}
 			wi::xr::ApplyEyeToCamera(view, cameras[i], znear, zfar);
 			cameras[i].width = (float)eyes[i].GetPhysicalWidth();
@@ -96,7 +100,7 @@ namespace wi
 		}
 		else
 		{
-			// The simulated eyes are parallel and symmetric, so the camera only needs to be moved backwards from the center between them:
+			// The simulated eyes are parallel and not wider than symmetric ones, so the camera only needs to be moved backwards from the center between them:
 			const float half_ipd = 0.032f;
 			const float aspect = (float)eyes[0].GetPhysicalWidth() / (float)eyes[0].GetPhysicalHeight();
 			wi::xr::EyeView view = {};

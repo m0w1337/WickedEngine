@@ -352,6 +352,9 @@ namespace wi
 		void setEyeAdaptionEnabled(bool value);
 		void setReflectionsEnabled(bool value); // planar reflections
 		void setPlanarReflectionQuality(float resolutionScale, uint32_t msaaSampleCount);
+		// Leaves the planar reflection out while its surface is hidden behind other objects. Only for reflecting surfaces that are
+		//	drawn in the transparent pass (water), and for the ocean, whose reflection always stays
+		void setPlanarReflectionOcclusionEnabled(bool value) { planar_reflection_occlusion = value; }
 		void setBloomEnabled(bool value);
 		void setVolumeLightsEnabled(bool value);
 		void setLightShaftsEnabled(bool value);
@@ -404,10 +407,12 @@ namespace wi
 		//	Not supported in stereo mode currently: occlusion culling, planar reflections, variable rate shading classification
 		//	(but see setFoveation), mesh shaders
 		//	Transparents, particles, volumetric lights and light shafts are still rendered separately for the eyes
+		//	Planar reflections are rendered for both eyes at once too, but without particles, sprites and fonts
 		void SetStereoSecondary(RenderPath3D* secondary);
 
 		// Foveated shading in stereo mode (needs GraphicsDeviceCapability::VARIABLE_RATE_SHADING_TIER2): the opaque pass runs
 		//	the pixel shaders less often in the outer parts of the eyes, where the lenses of a headset blur the image anyway.
+		//	The water of the transparent pass uses it too.
 		//	Depth and coverage stay per pixel (and per sample with MSAA), only the shading is shared by neighboring pixels.
 		//	The middle of an eye is where it looks straight ahead, taken from its projection, so the asymmetric views of a
 		//	headset are handled. The radii are distances from the middle in normalized device coordinates (the edges of the
@@ -431,6 +436,10 @@ namespace wi
 		wi::graphics::Texture stereo_rtMain_render;
 		wi::graphics::Texture stereo_rtPrimitiveID_render;
 		wi::graphics::Texture stereo_depthBuffer_Main;
+		// The planar reflections of both eyes, made when they are enabled in stereo mode:
+		wi::graphics::Texture stereo_rtReflection;
+		wi::graphics::Texture stereo_rtReflection_render; // can be MSAA
+		wi::graphics::Texture stereo_depthBuffer_Reflection_render; // can be MSAA
 
 	protected:
 		RenderPath3D* stereo_primary = nullptr; // set for the secondary
@@ -441,6 +450,27 @@ namespace wi
 		wi::graphics::Texture stereo_rtShadingRate; // 2 array slices, one for every eye, used by the stereo opaque pass
 		Foveation foveation_built; // the settings and eye centers that stereo_rtShadingRate was made for
 		XMFLOAT4 foveation_centers = {};
+		wi::graphics::Texture rtFoveation; // the slice of this eye, for the passes that are rendered separately for the eyes
+		wi::scene::CameraComponent stereo_culling_camera_reflection; // stereo_culling_camera behind the mirror
+
+		// The depth prepass writes the primitiveID only if something needs it (screen space effects, velocity, visibility
+		//	shading...). Otherwise it is much cheaper: no pixel shader for opaque objects, no render target, and the depth is
+		//	taken from the depth buffer instead of from the triangles:
+		bool primitiveID_required = true;
+		bool IsPrimitiveIDRequired() const;
+
+		// The planar reflection is only rendered while pixels of the transparent scene were visible (setPlanarReflectionOcclusionEnabled).
+		//	The samples are counted per eye, with the delay of the GPU readback:
+		wi::graphics::GPUQueryHeap reflector_queries;
+		wi::graphics::GPUBuffer reflector_samples[wi::graphics::GraphicsDevice::GetBufferCount()];
+		mutable bool reflector_counted[wi::graphics::GraphicsDevice::GetBufferCount()] = {};
+		bool reflector_visible = false;
+		bool planar_reflection_occlusion = false;
+		uint64_t ReadReflectorSamples();
+
+		bool IsPlanarReflectionActive() const { return getReflectionsEnabled() && visibility_main.IsRequestedPlanarReflections(); }
+		// Makes the textures of the planar reflections of this eye from the arrays of the primary (stereo mode):
+		void CreateStereoReflectionSlices();
 		// Makes stereo_rtShadingRate if foveated shading is active and something changed, otherwise releases it:
 		void UpdateFoveation();
 
@@ -462,6 +492,8 @@ namespace wi
 		void BindCameraCB_Shared(wi::graphics::CommandList cmd) const;
 		// Binds the camera for geometry passes (both eyes in stereo mode):
 		void BindCameraCB_Geometry(wi::graphics::CommandList cmd) const;
+		// Binds the camera of the planar reflections (both eyes in stereo mode):
+		void BindCameraCB_Reflection(wi::graphics::CommandList cmd) const;
 
 		// The parts of Render() that are executed for every eye:
 		void RenderEye_ComputeEffects(wi::graphics::CommandList cmd) const;

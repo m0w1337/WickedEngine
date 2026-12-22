@@ -950,6 +950,11 @@ namespace wi::scene
 		shaderscene.weather.aurora_light = weather.auroraLight;
 		shaderscene.weather.aurora_time = weather.auroraTime;
 		shaderscene.weather.grid_shimmer = weather.gridShimmer;
+		for (int i = 0; i < 2; ++i)
+		{
+			shaderscene.weather.focus_place[i] = weather.focusPlace[i];
+			shaderscene.weather.focus_glow[i] = weather.focusGlow[i];
+		}
 		shaderscene.weather.stars_visibility = weather.starsVisibility;
 		shaderscene.weather.rain_amount = weather.rain_amount;
 		shaderscene.weather.rain_length = weather.rain_length;

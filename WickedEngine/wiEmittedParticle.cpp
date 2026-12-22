@@ -23,6 +23,7 @@ namespace wi
 {
 	static Shader vertexShader;
 	static Shader vertexShader_shadow;
+	static Shader vertexShader_cube;
 	static Shader meshShader;
 	static Shader shadowPS;
 	static Shader pixelShader[EmittedParticleSystem::PARTICLESHADERTYPE_COUNT];
@@ -45,6 +46,7 @@ namespace wi
 	static BlendState			blendState_shadow;
 	static RasterizerState		rasterizerState;
 	static RasterizerState		rasterizerState_shadow;
+	static RasterizerState		rasterizerState_cube;
 	static RasterizerState		wireFrameRS;
 	static DepthStencilState	depthStencilState;
 	static DepthStencilState	depthStencilState_shadow;
@@ -358,6 +360,7 @@ namespace wi
 			location.transform.init();
 			location.count = (uint)emit;
 			location.color = wi::Color::White();
+			location.size_scale = location.life_scale = location.gravity_scale = 1;
 			active_frames |= 1; // activate current frame
 		}
 
@@ -399,18 +402,13 @@ namespace wi
 
 		XMFLOAT4X4 transform;
 		XMStoreFloat4x4(&transform, XMMatrixTranslation(position.x, position.y, position.z));
-
-		EmitLocation& location = emit_locations.emplace_back();
-		location.count = (uint)num;
-		location.transform.Create(transform);
-		location.color = color;
-
-		if (num > 0)
-		{
-			active_frames |= 1; // activate current frame
-		}
+		Burst(num, transform, color);
 	}
 	void EmittedParticleSystem::Burst(int num, const XMFLOAT4X4& transform, const wi::Color& color)
+	{
+		Burst(num, transform, color, BurstVariation());
+	}
+	void EmittedParticleSystem::Burst(int num, const XMFLOAT4X4& transform, const wi::Color& color, const BurstVariation& variation)
 	{
 		if (IsPaused() || num <= 0)
 			return;
@@ -419,6 +417,10 @@ namespace wi
 		location.count = (uint)num;
 		location.transform.Create(transform);
 		location.color = color;
+		location.size_scale = variation.size;
+		location.life_scale = variation.life;
+		location.gravity_scale = variation.gravity;
+		location.velocity = variation.velocity;
 
 		if (num > 0)
 		{
@@ -531,6 +533,10 @@ namespace wi
 			if (IsTakeColorFromMesh())
 			{
 				cb.xEmitterOptions |= EMITTER_OPTION_BIT_TAKE_COLOR_FROM_MESH;
+			}
+			if (shaderType == CUBE)
+			{
+				cb.xEmitterOptions |= EMITTER_OPTION_BIT_CUBES;
 			}
 
 			// SPH:
@@ -791,6 +797,7 @@ namespace wi
 		{
 			// finish updating, update draw argument buffer:
 			device->EventBegin("FinishUpdate", cmd);
+			device->BindConstantBuffer(&constantBuffer, CB_GETBINDSLOT(EmittedParticleCB), cmd); // the sorting uses its slot
 			device->BindComputeShader(&finishUpdateCS, cmd);
 
 			const GPUResource* res[] = {
@@ -982,6 +989,8 @@ namespace wi
 		{
 			wi::renderer::LoadShader(ShaderStage::VS, vertexShader, "emittedparticleVS.cso");
 			wi::renderer::LoadShader(ShaderStage::VS, vertexShader_shadow, "emittedparticleVS_shadow.cso");
+			wi::renderer::LoadShader(ShaderStage::VS, vertexShader_cube, "emittedparticleCubeVS.cso");
+			wi::renderer::LoadShader(ShaderStage::PS, pixelShader[EmittedParticleSystem::CUBE], "emittedparticleCubePS.cso");
 			wi::renderer::LoadShader(ShaderStage::PS, shadowPS, "emittedparticlePS_shadow.cso");
 
 			if (ALLOW_MESH_SHADER && wi::graphics::GetDevice()->CheckCapability(GraphicsDeviceCapability::MESH_SHADER))
@@ -1031,6 +1040,15 @@ namespace wi
 				for (int j = 0; j < EmittedParticleSystem::PARTICLESHADERTYPE_COUNT; ++j)
 				{
 					desc.ps = &pixelShader[j];
+					if (j == EmittedParticleSystem::CUBE)
+					{
+						PipelineStateDesc cube = desc;
+						cube.ms = nullptr;
+						cube.vs = &vertexShader_cube;
+						cube.rs = &rasterizerState_cube;
+						device->CreatePipelineState(&cube, &PSO[i][j]);
+						continue;
+					}
 					device->CreatePipelineState(&desc, &PSO[i][j]);
 				}
 			}
@@ -1084,6 +1102,9 @@ namespace wi
 		rs.multisample_enable = false;
 		rs.antialiased_line_enable = false;
 		rasterizerState = rs;
+		rs.cull_mode = CullMode::BACK;
+		rasterizerState_cube = rs;
+		rs.cull_mode = CullMode::NONE;
 
 		if (IsFormatUnorm(wi::renderer::format_depthbuffer_shadowmap))
 		{

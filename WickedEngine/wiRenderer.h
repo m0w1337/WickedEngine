@@ -395,6 +395,9 @@ namespace wi::renderer
 	void PaintDecals(const wi::scene::Scene& scene, wi::graphics::CommandList cmd);
 
 	// Run a compute shader that will resolve a MSAA depth buffer to a single-sample texture
+	// Makes the depth texture for the shaders (with 5 mips of the farthest depth) from the depth buffer of the main camera, that can
+	//	be MSAA and must be in the SHADER_RESOURCE_COMPUTE state. The depth range of the foreground objects is stretched back.
+	void ResolveDepthMips(const wi::graphics::Texture& dst, const wi::graphics::Texture& src, float foreground_depth_range, wi::graphics::CommandList cmd);
 	void ResolveMSAADepthBuffer(const wi::graphics::Texture& dst, const wi::graphics::Texture& src, wi::graphics::CommandList cmd);
 	void DownsampleDepthBuffer(const wi::graphics::Texture& src, wi::graphics::CommandList cmd);
 

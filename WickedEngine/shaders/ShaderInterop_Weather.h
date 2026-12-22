@@ -414,6 +414,9 @@ struct alignas(16) ShaderWeather
 	float aurora_time;
 	float grid_shimmer;
 
+	float4 focus_place[2]; // see WeatherComponent::focusPlace
+	float4 focus_glow[2];
+
 	ShaderFog fog;
 	ShaderWind wind;
 	ShaderOcean ocean;
