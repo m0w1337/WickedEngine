@@ -5586,6 +5586,7 @@ void UpdateRenderData(
 			push.slice_offset = impostor.textureIndex * impostorCaptureAngles * 3;
 			push.radius = sphere.radius;
 			push.center = sphere.center;
+			push.offset = impostor.static_impostor_offset;
 			device->PushConstants(&push, sizeof(push), cmd);
 			device->Dispatch((push.count + 63u) / 64u, 1, 1, cmd);
 		}
@@ -6923,10 +6924,21 @@ void SetShadowPropsCube(int resolution)
 	max_shadow_resolution_cube = resolution;
 }
 
+static SHCAM rain_blocker_camera; // of the map that is being drawn
+
+void ShiftOrigin(const XMFLOAT3& by)
+{
+	const XMMATRIX back = XMMatrixTranslation(-by.x, -by.y, -by.z);
+	XMStoreFloat4x4(&rain_blocker.front_matrix, back * XMLoadFloat4x4(&rain_blocker.front_matrix));
+	rain_blocker_camera.view = back * rain_blocker_camera.view;
+	rain_blocker_camera.view_projection = back * rain_blocker_camera.view_projection;
+	rain_blocker_camera.frustum.Create(rain_blocker_camera.view_projection);
+}
+
 // The next part of the RainBlocker
 void DrawRainBlocker(const Visibility& vis, CommandList cmd)
 {
-	static SHCAM shcam; // of the map that is being drawn
+	SHCAM& shcam = rain_blocker_camera;
 	RainBlocker& map = rain_blocker;
 	if (!map.depth[0].IsValid())
 	{

@@ -47,6 +47,7 @@ namespace wi::scene
 		{
 			EMPTY = 0,
 			DIRTY = 1 << 0,
+			FIXED_TO_ORIGIN = 1 << 1, // Scene::ShiftOrigin() leaves it, see SetFixedToOrigin()
 		};
 
 		XMFLOAT3 scale_local = XMFLOAT3(1, 1, 1);
@@ -64,6 +65,11 @@ namespace wi::scene
 
 		constexpr void SetDirty(bool value = true) { set_flag(_flags, DIRTY, value); }
 		constexpr bool IsDirty() const { return _flags & DIRTY; }
+
+		// For an entity that stays at the origin while what it holds is placed in the world: an emitter whose bursts bring
+		//	their own places. Not for an object
+		constexpr void SetFixedToOrigin(bool value = true) { set_flag(_flags, FIXED_TO_ORIGIN, value); }
+		constexpr bool IsFixedToOrigin() const { return _flags & FIXED_TO_ORIGIN; }
 
 		XMFLOAT3 GetPosition() const;
 		XMFLOAT4 GetRotation() const;
@@ -1265,6 +1271,7 @@ namespace wi::scene
 		static_assert(sizeof(StaticImpostor) == 16);
 		wi::graphics::GPUBuffer static_impostors;
 		uint32_t static_impostor_count = 0;
+		XMFLOAT3 static_impostor_offset = XMFLOAT3(0, 0, 0); // added to their positions, see Scene::ShiftOrigin()
 
 		uint32_t GetStaticImpostorCount() const { return static_impostors.IsValid() ? std::min(static_impostor_count, uint32_t(static_impostors.desc.size / sizeof(StaticImpostor))) : 0; }
 
@@ -1694,6 +1701,8 @@ namespace wi::scene
 		void TransformCamera(const XMMATRIX& W);
 		void TransformCamera(const TransformComponent& transform) { TransformCamera(XMLoadFloat4x4(&transform.world)); }
 		void Reflect(const XMFLOAT4& plane = XMFLOAT4(0, 1, 0, 0));
+		// Moves the camera with everything that was computed for it, see Scene::ShiftOrigin()
+		void ShiftOrigin(const XMFLOAT3& by);
 
 		inline XMVECTOR GetEye() const { return XMLoadFloat3(&Eye); }
 		inline XMVECTOR GetAt() const { return XMLoadFloat3(&At); }

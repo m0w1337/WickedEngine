@@ -35,6 +35,9 @@ namespace wi
 		}
 
 		void SetScene(wi::scene::Scene* scene);
+
+		// Moves the cameras of the eyes, see Scene::ShiftOrigin()
+		void ShiftOrigin(const XMFLOAT3& by);
 		wi::scene::Scene* GetScene() const { return eyes[0].scene; }
 
 		float znear = 0.1f;

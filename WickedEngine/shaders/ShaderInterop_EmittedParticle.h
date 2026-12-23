@@ -89,6 +89,9 @@ CBUFFER(EmittedParticleCB, CBSLOT_OTHER_EMITTEDPARTICLE)
 	float3		xParticleVelocity;
 	float		xParticleDrag;
 
+	float3		xEmitterOriginShift;	// the origin of the world has moved: added once to all particles that are alive
+	float		xEmitterPadding;
+
 	ShaderTransform xEmitterBaseMeshUnormRemap;
 };
 

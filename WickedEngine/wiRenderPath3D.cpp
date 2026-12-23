@@ -529,6 +529,13 @@ namespace wi
 		camera_reflection_previous = camera_reflection;
 	}
 
+	void RenderPath3D::ShiftOrigin(const XMFLOAT3& by)
+	{
+		camera_previous.ShiftOrigin(by);
+		camera_reflection.ShiftOrigin(by);
+		camera_reflection_previous.ShiftOrigin(by);
+	}
+
 	void RenderPath3D::Update(float dt)
 	{
 		GraphicsDevice* device = wi::graphics::GetDevice();

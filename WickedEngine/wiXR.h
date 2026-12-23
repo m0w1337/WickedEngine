@@ -124,6 +124,8 @@ namespace wi::xr
 	//	It can be used to move or rotate the player in the world
 	void SetTrackingOrigin(const XMMATRIX& world_from_tracking);
 	XMMATRIX GetTrackingOrigin();
+	// Moves the tracking origin and the tracking state of the current frame, see Scene::ShiftOrigin()
+	void ShiftOrigin(const XMFLOAT3& by);
 
 	// Tracking state of the current frame, in engine world space:
 	const EyeView& GetEyeView(uint32_t eye);

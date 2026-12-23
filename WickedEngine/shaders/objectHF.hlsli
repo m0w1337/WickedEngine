@@ -864,7 +864,8 @@ inline LiquidFlow GetLiquidFlow(float2 uv, float2 flow, float cycle = 1.6)
 
 // How near a point is to the border between the cells of a pattern of wandering points (one in each unit square), 0 on
 //	the border
-inline float CausticCellBorder(float2 p, float t)
+//	period: the number of cells after which the pattern repeats
+inline float CausticCellBorder(float2 p, float t, float period)
 {
 	const float2 cell = floor(p);
 	const float2 f = p - cell;
@@ -875,7 +876,8 @@ inline float CausticCellBorder(float2 p, float t)
 		[unroll]
 		for (int x = -1; x <= 1; ++x)
 		{
-			const int2 c = int2(cell) + int2(x, y);
+			float2 c = cell + float2(x, y);
+			c -= period * floor(c / period);
 			uint h = uint(c.x) * 0x8da6b343u ^ uint(c.y) * 0xd8163841u;
 			h = (h ^ (h >> 15)) * 0x2c1b3c6du;
 			h ^= h >> 12;
@@ -890,15 +892,15 @@ inline float CausticCellBorder(float2 p, float t)
 }
 
 // The light of the sun focused by the waves on the ground under water: organic wandering light filaments generated from
-//	domain-warped wave interference across two drifting scales, 0 to 1
+//	domain-warped wave interference across two drifting scales, 0 to 1. It repeats after WORLD_PATTERN_PERIOD
 inline half WaterCaustics(float2 p, float t)
 {
 	const float2 warp =
-		float2(sin(p.y * 2.3 + t * 1.15), cos(p.x * 2.1 - t * 0.95)) * 0.14 +
-		float2(cos((p.x + p.y) * 3.6 - t * 1.7), sin((p.x - p.y) * 3.4 + t * 1.5)) * 0.06;
+		float2(sin(p.y * (1499 * WORLD_WAVE) + t * 1.15), cos(p.x * (1369 * WORLD_WAVE) - t * 0.95)) * 0.14 +
+		float2(cos((p.x + p.y) * (2347 * WORLD_WAVE) - t * 1.7), sin((p.x - p.y) * (2216 * WORLD_WAVE) + t * 1.5)) * 0.06;
 	const float2 wp = p + warp;
-	const float a = CausticCellBorder(wp * 2.9, t * 0.95);
-	const float b = CausticCellBorder(float2(wp.y, -wp.x) * 2.1 + 7.3 - warp * 0.6, t * 0.72);
+	const float a = CausticCellBorder(wp * (11878 / WORLD_PATTERN_PERIOD), t * 0.95, 11878);
+	const float b = CausticCellBorder(float2(wp.y, -wp.x) * (8602 / WORLD_PATTERN_PERIOD) + 7.3 - warp * 0.6, t * 0.72, 8602);
 	const float filA = pow(smoothstep(0.32, 0.0, a), 2.2);
 	const float filB = pow(smoothstep(0.34, 0.0, b), 2.2);
 	return (half)saturate(filA * 0.78 + filB * 0.58 + filA * filB * 0.35);
@@ -921,10 +923,11 @@ inline uint OreHash3(int3 c)
 	return OreWangHash(uc.x * 0x8da6b343u ^ uc.y * 0xd8163841u ^ uc.z * 0xcb1ab31fu);
 }
 
-// The cracks in ice: how far a point is from the border between cells of random points, in cells (0 on a crack)
-inline float IceCracks(float2 p)
+// The cracks in ice: how far a point is from the border between cells of random points, in cells (0 on a crack). It
+//	repeats after period cells
+inline float IceCracks(float2 p, float period)
 {
-	const int2 cell = (int2)floor(p);
+	const float2 cell = floor(p);
 	const float2 at = p - cell;
 	float nearest = 8, second = 8;
 	[unroll]
@@ -933,7 +936,9 @@ inline float IceCracks(float2 p)
 		[unroll]
 		for (int x = -1; x <= 1; ++x)
 		{
-			const uint h = OreHash3(int3(cell.x + x, 91, cell.y + y));
+			float2 c = cell + float2(x, y);
+			c -= period * floor(c / period);
+			const uint h = OreHash3(int3(c.x, 91, c.y));
 			const float2 to = float2(x, y) + float2(h & 0xFFFFu, h >> 16u) / 65535.0 - at;
 			const float d = dot(to, to);
 			second = d < nearest ? nearest : min(second, d);
@@ -971,18 +976,42 @@ inline float OreNoise3D(float3 p)
 	return lerp(lerp(x00, x10, u.y), lerp(x01, x11, u.y), u.z);
 }
 
+// The same, it repeats after period cells
+inline float OreNoise3D(float3 p, float period)
+{
+	const float3 cell = floor(p);
+	const float3 f = p - cell;
+	const float3 first = cell - period * floor(cell / period);
+	const int3 i = int3(first);
+	const int3 j = int3((first + 1) * step(first + 1.5, period));
+	const float3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+	const float c000 = OreGradDot(OreHash3(int3(i.x, i.y, i.z)), f - float3(0, 0, 0));
+	const float c100 = OreGradDot(OreHash3(int3(j.x, i.y, i.z)), f - float3(1, 0, 0));
+	const float c010 = OreGradDot(OreHash3(int3(i.x, j.y, i.z)), f - float3(0, 1, 0));
+	const float c110 = OreGradDot(OreHash3(int3(j.x, j.y, i.z)), f - float3(1, 1, 0));
+	const float c001 = OreGradDot(OreHash3(int3(i.x, i.y, j.z)), f - float3(0, 0, 1));
+	const float c101 = OreGradDot(OreHash3(int3(j.x, i.y, j.z)), f - float3(1, 0, 1));
+	const float c011 = OreGradDot(OreHash3(int3(i.x, j.y, j.z)), f - float3(0, 1, 1));
+	const float c111 = OreGradDot(OreHash3(int3(j.x, j.y, j.z)), f - float3(1, 1, 1));
+	const float x00 = lerp(c000, c100, u.x);
+	const float x10 = lerp(c010, c110, u.x);
+	const float x01 = lerp(c001, c101, u.x);
+	const float x11 = lerp(c011, c111, u.x);
+	return lerp(lerp(x00, x10, u.y), lerp(x01, x11, u.y), u.z);
+}
+
 // World-space variation for tiled block materials, only against the repetition of the tiles. It stays faint: the textures
 //	(mostly photogrammetry scans) carry their own variation and FlattenTiledColor() takes the coarse light and dark areas out
 //	of a tile. Spots of 12-40 m with up to 70 % drew a pattern of clouds over the whole land, from afar the details of the
 //	textures average out and only the spots were left.
 // Uses the continuous 3D gradient noise, so it remains seamless across block faces and chunk borders. RGB only; alpha and
 //	PBR channels stay untouched.
-inline half3 ApplyBlockWorldColorNoise(half3 color, float3 world_position)
+inline half3 ApplyBlockWorldColorNoise(half3 color, float3 pattern_P)
 {
 	// About 2.7 m, close to the size of a texture tile (2 m, granite 2.55 m) but no multiple of it, so it blurs the grid of the tiles:
-	const float n_small = OreNoise3D(world_position * 0.370 + float3(5.3, 23.9, 14.2));
+	const float n_small = OreNoise3D(pattern_P * (1516 / WORLD_PATTERN_PERIOD) + float3(5.3, 23.9, 14.2), 1516);
 	// About 12.5 m, so that a wide surface isn't one even color:
-	const float n_near = OreNoise3D(world_position * 0.080 + float3(11.7, 3.1, 7.9));
+	const float n_near = OreNoise3D(pattern_P * (328 / WORLD_PATTERN_PERIOD) + float3(11.7, 3.1, 7.9), 328);
 
 	// Luminance, plus a slight warm/cool shift. The noise mostly stays within +-0.3, a few percent:
 	const float luminance = 1.0 + n_small * 0.10 + n_near * 0.06;
@@ -2131,7 +2160,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	[branch]
 	if (material.IsWorldColorNoise())
 	{
-		surface.baseColor.rgb = ApplyBlockWorldColorNoise(surface.baseColor.rgb, surface.P);
+		surface.baseColor.rgb = ApplyBlockWorldColorNoise(surface.baseColor.rgb, pattern_P);
 	}
 #endif
 
@@ -2285,7 +2314,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 			// (the foot of a flank glows from the molten rock beside it)
 			heat += running * raft * 0.30h * flank * flank * flank;
 			// It breathes slowly, every place at its own time:
-			const half breath = 1 - 0.12h * (1 - running) * (1 - (half)sin(GetTime() * 0.8 + molten * 9 + dot(surface.P.xz, float2(0.35, 0.27))));
+			const half breath = 1 - 0.12h * (1 - running) * (1 - (half)sin(GetTime() * 0.8 + molten * 9 + dot(surface.P.xz, float2(228, 176) * WORLD_WAVE)));
 			// The molten rock is smooth and level:
 			surfaceMap.g = lerp(surfaceMap.g, 0.3h, open);
 			surfaceMap.r = lerp(surfaceMap.r, 1, open);
@@ -2856,7 +2885,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 #endif
 						if (material.IsWorldColorNoise())
 						{
-							surface.baseColor.rgb = ApplyBlockWorldColorNoise(surface.baseColor.rgb, surface.P);
+							surface.baseColor.rgb = ApplyBlockWorldColorNoise(surface.baseColor.rgb, pattern_P);
 						}
 					}
 					if (material.textures[NORMALMAP].IsValid())
@@ -3518,7 +3547,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	// Still water away from the sky (a lake in a cave) lies like a dark mirror too, a little less than a salt flat; a brook
 	//	that runs through the cave stays alive:
 	water_mirror = max(water_mirror, (half)((1 - water_open) * (water_runs ? 0 : 0.85)));
-	const float2 water_gust_uv = surface.P.xz * (WIND_FIELD_SCALE * max(0.01, water_wind.wavesize)) - water_wind.gust_offset;
+	const float2 water_gust_uv = surface.P.xz * (WIND_FIELD_SCALE * max(0.01, water_wind.wavesize)) + water_wind.field_offset - water_wind.gust_offset;
 	const half water_gust = smoothstep(0.2h, 0.8h, lerp(lerp(WaterGustNoise(water_gust_uv, 4), WaterGustNoise(water_gust_uv + 0.41, 8), 0.24h),
 		WaterGustNoise(water_gust_uv + 0.73, 16), 0.35h));
 	half water_chop = lerp(0.3h, 0.85h + water_breeze * (1.0h + 3.4h * water_gust), water_open);
@@ -3614,7 +3643,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	if (ice > 0)
 	{
 		// Dark clear ice with pale patches, cracks that run down into it, and frost on it:
-		const float2 ice_xz = surface.P.xz;
+		const float2 ice_xz = pattern_P.xz;
 		const float ice_fade = saturate(1.0 - water_cam_dist / 60.0);
 		const float3 ice_V = surface.V;
 		const float2 ice_below = ice_xz - ice_V.xz / max(abs(ice_V.y), 0.25) * 0.07;
@@ -3623,8 +3652,8 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 		const float ice_warp = ice_medium * 0.25;
 		// Long thin cracks that break off in places, and wide faint ones deeper in the ice:
 		const float crack_width = 0.004 + 0.02 * saturate(water_cam_dist / 40.0);
-		const float crack_a = IceCracks(ice_xz * 0.27 + ice_warp * 0.12);
-		const float crack_b = IceCracks(ice_below * 0.17 + 31.7 - ice_warp * 0.15);
+		const float crack_a = IceCracks(ice_xz * (1106 / WORLD_PATTERN_PERIOD) + ice_warp * 0.12, 1106);
+		const float crack_b = IceCracks(ice_below * (696 / WORLD_PATTERN_PERIOD) + 31.7 - ice_warp * 0.15, 696);
 		const half crack = (half)(ice_fade * ((1 - smoothstep(crack_width * 0.4, crack_width, crack_a)) * 0.55 * saturate(0.55 + ice_medium * 1.6) +
 			(1 - smoothstep(0.0, 0.03, crack_b)) * 0.22 * saturate(0.6 - ice_medium * 1.5)));
 		const half pale = (half)smoothstep(-0.25, 0.55, ice_large + ice_medium * 0.5);
@@ -3920,7 +3949,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 		const half caustics_fade = (half)saturate(1.0 - (distance(surface.P, camera.position) - 12.0) / 28.0);
 		if (caustics_fade > 0.001h)
 		{
-			const half caustics = WaterCaustics(surface.P.xz + surface.P.y * 0.25, GetTime());
+			const half caustics = WaterCaustics(pattern_P.xz + surface.P.y * 0.25, GetTime());
 			lighting.direct.diffuse += (lighting.direct.diffuse - diffuse_before_lights) * caustics_weight * caustics_fade * (caustics * 2.1 - 0.25);
 		}
 	}

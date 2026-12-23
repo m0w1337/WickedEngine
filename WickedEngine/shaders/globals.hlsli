@@ -1058,13 +1058,16 @@ inline half3 SparkleEmissive(half4 emissiveMap, float3 V)
 	const float flash = pow(saturate(wave), 30);
 	return emissiveMap.rgb * (half)flash * (half)step(0.002, random);
 }
+// VoxelSandbox: the game measures positions from an origin that jumps by whole multiples of 4096 m (Scene::ShiftOrigin()). A wave
+//	over the world whose frequency in x and z is a whole multiple of this one (radians per meter) doesn't notice it
+static const float WORLD_WAVE = 6.28318530718 / 4096;
 // The slow waves of a glow (MaterialComponent::SetGlowPulse()): two waves travel over the world in different directions
 //	and at different speeds, so the swelling never repeats visibly. The alpha of the emissive map shifts the phase, so
 //	single points (glow worms) each twinkle on their own and clouded glass glows unevenly. Between 0.25 and 1.75, a wave passes in about three seconds.
 inline half GlowPulse(half phase, float3 P)
 {
-	const float first = sin(dot(P, float3(0.9, 0.5, 0.7)) * 1.3 - GetTime() * 2.2 + phase * 12);
-	const float second = sin(dot(P, float3(-0.6, 0.8, 0.3)) * 0.8 + GetTime() * 1.4);
+	const float first = sin(dot(P, float3(763 * WORLD_WAVE, 0.65, 593 * WORLD_WAVE)) - GetTime() * 2.2 + phase * 12);
+	const float second = sin(dot(P, float3(-313 * WORLD_WAVE, 0.64, 156 * WORLD_WAVE)) + GetTime() * 1.4);
 	return (half)(1 + 0.75 * (0.6 * first + 0.4 * second));
 }
 inline uint GetFrameCount() { return GetFrame().frame_count; }
@@ -2284,7 +2287,7 @@ RayCone pixel_ray_cone_from_image_height(float image_height)
 
 float3 wind_displacement(float3 position, float weight, bool previous)
 {
-	float2 uv = position.xz * (WIND_FIELD_SCALE * max(.01f, GetWeather().wind.wavesize));
+	float2 uv = position.xz * (WIND_FIELD_SCALE * max(.01f, GetWeather().wind.wavesize)) + GetWeather().wind.field_offset;
 	float2 gust = texture_wind.SampleLevel(sampler_linear_wrap, float3(uv.x,.25f,uv.y), 0).rg;
 	float2 local_uv = uv * 8.f + position.y * float2(.035f,-.021f);
 	float2 sway = texture_wind.SampleLevel(sampler_linear_wrap, float3(local_uv.x,.75f,local_uv.y), 0).rg;
@@ -2357,7 +2360,7 @@ static const float BLOCKY_CARD_ROOT_SCALE = 32; // the cards hold their root in 
 inline bool blocky_card_hidden(uint4 userdata, float3 root)
 {
 	const float limit = asfloat(userdata.w);
-	uint2 cell = uint2(int2(floor(root.xz * 2)));
+	uint2 cell = uint2(int2(floor(root.xz * 2))) & (4096 * 2 - 1); // (see WORLD_WAVE)
 	uint h = cell.x * 0x8da6b343u ^ cell.y * 0xd8163841u;
 	h ^= h >> 16;
 	h *= 0x7feb352du;
@@ -2371,7 +2374,7 @@ BladeBend blade_bend(float3 pivot, bool previous)
 {
 	BladeBend bend;
 	bend.pivot = pivot;
-	uint2 cell = uint2(int2(floor(pivot.xz * 256)));
+	uint2 cell = uint2(int2(floor(pivot.xz * 256))) & (4096 * 256 - 1); // (see WORLD_WAVE)
 	uint h = cell.x * 73856093u ^ cell.y * 19349663u;
 	h ^= h >> 13;
 	h *= 0x5bd1e995u;
@@ -2382,7 +2385,7 @@ BladeBend blade_bend(float3 pivot, bool previous)
 	float2 s, c;
 	sincos(lean_turn, s.x, c.x);
 
-	const float2 uv = pivot.xz * (WIND_FIELD_SCALE * max(.01f, GetWeather().wind.wavesize));
+	const float2 uv = pivot.xz * (WIND_FIELD_SCALE * max(.01f, GetWeather().wind.wavesize)) + GetWeather().wind.field_offset;
 	const float2 gust = texture_wind.SampleLevel(sampler_linear_wrap, float3(uv.x, .25f, uv.y), 0).rg;
 	const float2 local_uv = uv * 8.f + pivot.y * float2(.035f, -.021f);
 	const float2 sway = texture_wind.SampleLevel(sampler_linear_wrap, float3(local_uv.x, .75f, local_uv.y), 0).rg;

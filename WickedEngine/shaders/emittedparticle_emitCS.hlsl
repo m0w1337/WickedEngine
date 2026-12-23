@@ -171,7 +171,7 @@ void main(uint3 DTid : SV_DispatchThreadID)
 
 	// create new particle:
 	Particle particle;
-	particle.position = pos;
+	particle.position = pos - xEmitterOriginShift; // (the simulation adds it to all of them)
 	particle.force = 0;
 	particle.mass = (xEmitterOptions & EMITTER_OPTION_BIT_SPH_ENABLED) ? xParticleMass : location.gravity_scale;
 	particle.velocity = velocity + (nor + (float3(rng.next_float(), rng.next_float(), rng.next_float()) - 0.5f) * xParticleRandomFactor) * xParticleNormalFactor;

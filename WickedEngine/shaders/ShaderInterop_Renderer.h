@@ -1714,6 +1714,9 @@ struct ImpostorPreparePush
 
 	float3 center;			// static impostors only: mesh bounding sphere center in mesh space
 	uint padding;
+
+	float3 offset;			// static impostors only: added to their positions
+	uint padding1;
 };
 
 struct WetmapPush

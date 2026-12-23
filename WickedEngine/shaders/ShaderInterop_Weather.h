@@ -346,6 +346,19 @@ struct alignas(16) ShaderWind
 		= {} // Runtime phase, kept across scene updates.
 #endif
 		;
+
+	// VoxelSandbox: what Scene::ShiftOrigin() moved the positions by, taken back for the wind field (in its texture coordinates) and
+	//	for the clouds (meters)
+	float2 field_offset
+#ifdef __cplusplus
+		= {}
+#endif
+		;
+	float2 clouds_offset
+#ifdef __cplusplus
+		= {}
+#endif
+		;
 };
 
 struct alignas(16) ShaderOcean

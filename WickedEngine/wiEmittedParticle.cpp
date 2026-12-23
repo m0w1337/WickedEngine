@@ -433,6 +433,39 @@ namespace wi
 		counterBuffer = {}; // will be recreated
 	}
 
+	void EmittedParticleSystem::ShiftOrigin(const XMFLOAT3& by, bool fixed)
+	{
+		if (fixed)
+		{
+			for (EmitLocation& location : emit_locations)
+			{
+				XMFLOAT4X4 mat = location.transform.GetMatrix(); // (transposed)
+				mat._14 += by.x;
+				mat._24 += by.y;
+				mat._34 += by.z;
+				XMStoreFloat4x4(&mat, XMMatrixTranspose(XMLoadFloat4x4(&mat)));
+				location.transform.Create(mat);
+			}
+		}
+		else
+		{
+			center.x += by.x;
+			center.y += by.y;
+			center.z += by.z;
+			worldMatrix._41 += by.x;
+			worldMatrix._42 += by.y;
+			worldMatrix._43 += by.z;
+		}
+		if (IsInactive())
+		{
+			origin_shift = {}; // no particle is alive
+			return;
+		}
+		origin_shift.x += by.x;
+		origin_shift.y += by.y;
+		origin_shift.z += by.z;
+	}
+
 	void EmittedParticleSystem::UpdateGPU(uint32_t instanceIndex, const MeshComponent* mesh, CommandList cmd) const
 	{
 		if (IsInactive())
@@ -508,6 +541,9 @@ namespace wi
 			cb.xParticleRandomColorFactor = random_color;
 			cb.xEmitterLayerMask = layerMask;
 			cb.xEmitterInstanceIndex = instanceIndex;
+
+			cb.xEmitterOriginShift = origin_shift;
+			origin_shift = {};
 
 			cb.xEmitterOptions = 0;
 			if (IsSPHEnabled())

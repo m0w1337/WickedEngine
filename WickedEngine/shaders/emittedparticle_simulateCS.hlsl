@@ -42,6 +42,7 @@ void main(uint3 DTid : SV_DispatchThreadID, uint Gid : SV_GroupIndex)
 	uint particleIndex = aliveBuffer_CURRENT[DTid.x];
 	Particle particle = particleBuffer[particleIndex];
 	uint v0 = particleIndex * 4;
+	particle.position += xEmitterOriginShift;
 
 	particle.life -= dt;
 

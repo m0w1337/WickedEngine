@@ -2824,6 +2824,21 @@ namespace wi::scene
 
 		UpdateCamera();
 	}
+	void CameraComponent::ShiftOrigin(const XMFLOAT3& by)
+	{
+		const XMMATRIX forth = XMMatrixTranslation(by.x, by.y, by.z);
+		const XMMATRIX back = XMMatrixTranslation(-by.x, -by.y, -by.z);
+		XMStoreFloat3(&Eye, GetEye() + XMLoadFloat3(&by));
+		XMStoreFloat4x4(&View, back * GetView());
+		XMStoreFloat4x4(&VP, back * GetViewProjection());
+		XMStoreFloat4x4(&InvView, GetInvView() * forth);
+		XMStoreFloat4x4(&InvVP, GetInvViewProjection() * forth);
+		frustum.Create(GetViewProjection());
+		for (XMFLOAT4* plane : { &clipPlane, &clipPlaneOriginal })
+		{
+			plane->w -= plane->x * by.x + plane->y * by.y + plane->z * by.z;
+		}
+	}
 	void CameraComponent::Lerp(const CameraComponent& a, const CameraComponent& b, float t)
 	{
 		SetDirty();

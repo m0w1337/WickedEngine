@@ -324,6 +324,11 @@ namespace wi::scene
 		// Update all components by a given timestep (in seconds):
 		//	This is an expensive function, prefer to call it only once per frame!
 		virtual void Update(float dt);
+		// Moves everything in the scene by an offset without anything having moved: for a world that is larger than floats are
+		//	exact, whose origin follows the camera. The state of the previous frame moves too, so nothing gets a velocity.
+		//	To be called between two updates, together with RenderPath3D::ShiftOrigin(), wi::renderer::ShiftOrigin() and
+		//	wi::xr::ShiftOrigin(). Not for physics, hair particles and the GI that is kept over frames (surfels, DDGI, VXGI).
+		void ShiftOrigin(const XMFLOAT3& by);
 		// Remove everything from the scene that it owns:
 		virtual void Clear();
 		// Merge an other scene into this.

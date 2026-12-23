@@ -37,7 +37,7 @@ void main(uint3 DTid : SV_DispatchThreadID)
 	{
 		// Static impostor: placed like an object of the impostor mesh would be (position, rotation around Y, uniform scale)
 		const uint4 data = bindless_buffers[descriptor_index(push.static_impostors)].Load4(DTid.x * 16);
-		const float3 position = asfloat(data.xyz);
+		const float3 position = asfloat(data.xyz) + push.offset;
 		rotationY = f16tof32(data.w);
 		const float scale = f16tof32(data.w >> 16u);
 		float s, c;

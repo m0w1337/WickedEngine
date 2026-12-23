@@ -1096,6 +1096,85 @@ namespace wi::scene
 		wi::profiler::AddStat("colliders", colliders.GetCount());
 		wi::profiler::AddStat("sounds", sounds.GetCount());
 	}
+	void Scene::ShiftOrigin(const XMFLOAT3& by)
+	{
+		const auto move = [&by](XMFLOAT3& position) {
+			position.x += by.x;
+			position.y += by.y;
+			position.z += by.z;
+		};
+		const auto move_matrix = [&by](XMFLOAT4X4& matrix) {
+			matrix._41 += by.x;
+			matrix._42 += by.y;
+			matrix._43 += by.z;
+		};
+		const auto move_box = [&move](AABB& aabb) {
+			if (aabb._min.x > aabb._max.x) // (empty)
+				return;
+			move(aabb._min);
+			move(aabb._max);
+		};
+
+		wi::jobsystem::context ctx;
+		wi::jobsystem::Dispatch(ctx, (uint32_t)transforms.GetCount(), small_subtask_groupsize, [&](wi::jobsystem::JobArgs args) {
+			TransformComponent& transform = transforms[args.jobIndex];
+			if (transform.IsFixedToOrigin())
+				return;
+			move_matrix(transform.world);
+			// Only the uppermost transform of a hierarchy has its place in the world, those below are relative to it:
+			Entity entity = transforms.GetEntity(args.jobIndex);
+			for (const HierarchyComponent* hier = hierarchy.GetComponent(entity); hier != nullptr; hier = hierarchy.GetComponent(hier->parentID))
+			{
+				if (transforms.Contains(hier->parentID))
+					return;
+			}
+			move(transform.translation_local);
+		});
+		wi::jobsystem::Dispatch(ctx, (uint32_t)matrix_objects.size(), small_subtask_groupsize, [&](wi::jobsystem::JobArgs args) {
+			move_matrix(matrix_objects[args.jobIndex]);
+			if (args.jobIndex < matrix_objects_prev.size())
+				move_matrix(matrix_objects_prev[args.jobIndex]);
+		});
+		for (wi::vector<AABB>* boxes : { &aabb_objects, &aabb_lights, &aabb_probes, &aabb_decals, &aabb_fonts })
+		{
+			for (AABB& aabb : *boxes)
+			{
+				move_box(aabb);
+			}
+		}
+		move_box(bounds);
+		for (size_t i = 0; i < objects.GetCount(); ++i)
+			move(objects[i].center);
+		for (size_t i = 0; i < lights.GetCount(); ++i)
+			move(lights[i].position);
+		for (size_t i = 0; i < probes.GetCount(); ++i)
+			move(probes[i].position);
+		for (size_t i = 0; i < springs.GetCount(); ++i)
+		{
+			move(springs[i].prevTail);
+			move(springs[i].currentTail);
+		}
+		for (size_t i = 0; i < emitters.GetCount(); ++i)
+		{
+			const TransformComponent* transform = transforms.GetComponent(emitters.GetEntity(i));
+			emitters[i].ShiftOrigin(by, transform != nullptr && transform->IsFixedToOrigin());
+		}
+		rainEmitter.ShiftOrigin(by);
+		for (size_t i = 0; i < impostors.GetCount(); ++i)
+			move(impostors[i].static_impostor_offset);
+		camera.ShiftOrigin(by);
+
+		// The wind field and the clouds stay where they are in the world:
+		ShaderWind& wind = shaderscene.weather.wind;
+		const float wind_scale = WIND_FIELD_SCALE * std::max(.01f, wind.wavesize);
+		wind.field_offset.x -= by.x * wind_scale;
+		wind.field_offset.y -= by.z * wind_scale;
+		wind.field_offset.x -= std::floor(wind.field_offset.x);
+		wind.field_offset.y -= std::floor(wind.field_offset.y);
+		wind.clouds_offset.x -= by.x;
+		wind.clouds_offset.y -= by.z;
+		wi::jobsystem::Wait(ctx);
+	}
 	void Scene::Clear()
 	{
 		for(auto& entry : componentLibrary.entries)
@@ -1107,6 +1186,8 @@ namespace wi::scene
 		BVH.Clear();
 		waterRipples.clear();
 		shaderscene.weather.wind.gust_offset = {};
+		shaderscene.weather.wind.field_offset = {};
+		shaderscene.weather.wind.clouds_offset = {};
 
 		surfelgi = {};
 		ddgi = {};

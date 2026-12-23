@@ -1146,6 +1146,31 @@ namespace wi::xr
 	{
 		return GetState().controllers[std::min(size_t(hand), size_t(Hand::Count) - 1)];
 	}
+	void ShiftOrigin(const XMFLOAT3& by)
+	{
+		State& state = GetState();
+		SetTrackingOrigin(GetTrackingOrigin() * XMMatrixTranslation(by.x, by.y, by.z));
+		const auto move = [&by](Pose& pose) {
+			if (!pose.valid)
+				return;
+			pose.position.x += by.x;
+			pose.position.y += by.y;
+			pose.position.z += by.z;
+		};
+		move(state.head);
+		for (EyeView& eye : state.eyes)
+			move(eye.pose);
+		for (ControllerState& controller : state.controllers)
+		{
+			move(controller.grip);
+			move(controller.aim);
+		}
+		for (HandTrackingState& hand : state.hand_tracking)
+		{
+			for (Pose& joint : hand.joints)
+				move(joint);
+		}
+	}
 	const HandTrackingState& GetHandTrackingState(Hand hand)
 	{
 		return GetState().hand_tracking[std::min(size_t(hand), size_t(Hand::Count) - 1)];
@@ -1199,6 +1224,7 @@ namespace wi::xr
 	const Pose& GetHeadPose() { return pose_dummy; }
 	const ControllerState& GetControllerState(Hand hand) { return controller_dummy; }
 	const HandTrackingState& GetHandTrackingState(Hand hand) { return hand_tracking_dummy; }
+	void ShiftOrigin(const XMFLOAT3& by) { SetTrackingOrigin(GetTrackingOrigin() * XMMatrixTranslation(by.x, by.y, by.z)); }
 	bool IsHandTrackingSupported() { return false; }
 	void Vibrate(Hand hand, float amplitude, float duration_seconds, float frequency) {}
 }

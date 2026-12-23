@@ -36,6 +36,14 @@ namespace wi
 		eyes[0].stereo_culling_camera = &culling_camera;
 	}
 
+	void RenderPath3D_XR::ShiftOrigin(const XMFLOAT3& by)
+	{
+		for (RenderPath3D& eye : eyes)
+			eye.ShiftOrigin(by);
+		for (wi::scene::CameraComponent& camera : cameras)
+			camera.ShiftOrigin(by);
+		culling_camera.ShiftOrigin(by);
+	}
 	void RenderPath3D_XR::SetScene(wi::scene::Scene* scene)
 	{
 		for (RenderPath3D& eye : eyes)

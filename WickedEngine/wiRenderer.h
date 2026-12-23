@@ -1222,6 +1222,9 @@ namespace wi::renderer
 
 
 	void SetShadowProps2D(int max_resolution);
+
+	// Moves the maps of the world that are kept over frames, see Scene::ShiftOrigin()
+	void ShiftOrigin(const XMFLOAT3& by);
 	void SetShadowPropsCube(int max_resolution);
 
 	enum WIREFRAME_MODE

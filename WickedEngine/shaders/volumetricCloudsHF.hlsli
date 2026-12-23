@@ -447,7 +447,7 @@ float SampleAnvilDeformation(float heightFraction, float3 weatherData, LayerPara
 
 float3 SampleWeather(Texture2D<float4> texture_weatherMap, float3 p, float heightFraction, LayerParameters parameters)
 {
-	float2 pos = p.xz + parameters.coverageWindOffset;
+	float2 pos = p.xz + GetWeather().wind.clouds_offset + parameters.coverageWindOffset;
 	pos += heightFraction * parameters.coverageWindDirection * parameters.layer.skewAlongCoverageWindDirection;
 	
 	float3 weatherData = texture_weatherMap.SampleLevel(sampler_linear_wrap, pos * parameters.layer.weatherScale, 0).rgb;
@@ -488,6 +488,7 @@ float SampleCloudDensity(Texture3D<float4> texture_shapeNoise, Texture3D<float4>
 		return 0.0;
 	}
 	
+	p.xz += GetWeather().wind.clouds_offset;
 	float3 lowFrequencyPos = float3(p.x, p.y + (p.x / 3.0f + p.z / 7.0f), p.z); // Offset to avoid repeting pattern for top-down view
 	lowFrequencyPos += parameters.windOffset;
 	lowFrequencyPos += heightFraction * parameters.windDirection * parameters.layer.skewAlongWindDirection;

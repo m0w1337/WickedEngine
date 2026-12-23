@@ -67,6 +67,7 @@ namespace wi
 		uint32_t MAX_PARTICLES = 1000;
 
 		mutable wi::vector<EmitLocation> emit_locations;
+		mutable XMFLOAT3 origin_shift = {}; // what the particles on the GPU have not been moved by yet
 
 	public:
 		void UpdateCPU(const wi::scene::TransformComponent& transform, float dt);
@@ -81,6 +82,9 @@ namespace wi
 		};
 		void Burst(int num, const XMFLOAT4X4& transform, const wi::Color& color, const BurstVariation& variation);
 		void Restart();
+		// Moves the particles that are alive and those that were ordered, see Scene::ShiftOrigin()
+		//	fixed: the emitter stays at the origin, only its particles and bursts have places (TransformComponent::SetFixedToOrigin())
+		void ShiftOrigin(const XMFLOAT3& by, bool fixed = false);
 
 		// Must have a transform and material component, but mesh is optional
 		void UpdateGPU(uint32_t instanceIndex, const wi::scene::MeshComponent* mesh, wi::graphics::CommandList cmd) const;

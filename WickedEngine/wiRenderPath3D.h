@@ -389,6 +389,8 @@ namespace wi
 		wi::vector<CustomPostprocess> custom_post_processes;
 
 		void PreUpdate() override;
+		// Moves the cameras of the previous frame, see Scene::ShiftOrigin()
+		void ShiftOrigin(const XMFLOAT3& by);
 		void Update(float dt) override;
 		void PreRender() override;
 		void Render() const override;
