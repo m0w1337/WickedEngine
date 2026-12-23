@@ -361,6 +361,18 @@ struct Surface
 	// Moves the corners of the triangle (in world space) with the wind, of this frame or the previous one
 	void wind_corners(inout float3 P0, inout float3 P1, inout float3 P2, bool previous)
 	{
+		// VoxelSandbox: the trees in a storm (tree_bend()), as the vertex shader does it
+		float3 bent0 = 0;
+		float3 bent1 = 0;
+		float3 bent2 = 0;
+		[branch]
+		if (tree_bend_active() && inst.vb_ao >= 0)
+		{
+			Buffer<float2> heights = bindless_buffers_float2[MakeUniformResourceIndex(inst.vb_ao)];
+			bent0 = tree_bend(P0, heights[i0].g, previous);
+			bent1 = tree_bend(P1, heights[i1].g, previous);
+			bent2 = tree_bend(P2, heights[i2].g, previous);
+		}
 		[branch]
 		if (material.IsBladeBend())
 		{
@@ -387,6 +399,9 @@ struct Surface
 			P1 += previous ? sample_wind_prev(P1, data1.w) : sample_wind(P1, data1.w);
 			P2 += previous ? sample_wind_prev(P2, data2.w) : sample_wind(P2, data2.w);
 		}
+		P0 += bent0;
+		P1 += bent1;
+		P2 += bent2;
 	}
 #endif // SURFACE_LOAD_ENABLE_WIND
 

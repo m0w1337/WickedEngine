@@ -878,6 +878,10 @@ namespace wi::xr
 	{
 		return GetState().session_running;
 	}
+	bool IsSessionFocused()
+	{
+		return GetState().session_running && GetState().session_state == XR_SESSION_STATE_FOCUSED;
+	}
 	bool IsExitRequested()
 	{
 		return GetState().exit_requested;
@@ -1223,6 +1227,7 @@ namespace wi::xr
 	void Shutdown() {}
 	bool IsInitialized() { return false; }
 	bool IsSessionRunning() { return false; }
+	bool IsSessionFocused() { return false; }
 	bool IsExitRequested() { return false; }
 	const wi::graphics::VulkanCreationHooks* GetVulkanCreationHooks() { return nullptr; }
 	bool CreateSession(wi::graphics::GraphicsDevice* device) { return false; }

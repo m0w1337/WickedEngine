@@ -98,6 +98,8 @@ namespace wi::xr
 	bool IsInitialized();
 	// Returns true if the XR session exists and frames can be submitted to the headset
 	bool IsSessionRunning();
+	// Returns true if the headset shows this application and gives it the input (not the dashboard, not while it starts)
+	bool IsSessionFocused();
 	// Returns true if the runtime requested the application to quit
 	bool IsExitRequested();
 

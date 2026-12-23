@@ -369,6 +369,13 @@ struct VertexSurface
 		wet = input.GetWetmap();
 
 #ifndef DISABLE_WIND
+		// VoxelSandbox: the trees in a storm (tree_bend())
+		float3 bent = 0;
+		[branch]
+		if (tree_bend_active() && inst.vb_ao >= 0)
+		{
+			bent = tree_bend(position.xyz, bindless_buffers_float2[NonUniformResourceIndex(descriptor_index(inst.vb_ao))][input.GetVertexID()].g, false);
+		}
 		[branch]
 		if (material.IsBladeBend())
 		{
@@ -384,6 +391,7 @@ struct VertexSurface
 		{
 			position.xyz += sample_wind(position.xyz, pos_wind.w);
 		}
+		position.xyz += bent;
 #endif // DISABLE_WIND
 
 		// VoxelSandbox: the blocky meadow hands over between its plants and its cards (blocky_card_hidden()):

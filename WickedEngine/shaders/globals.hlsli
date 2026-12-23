@@ -2321,6 +2321,35 @@ float3 sample_wind_prev(float3 position, float weight)
 	}
 }
 
+// VoxelSandbox: in a storm the whole trees bend, wood and leaves together: every vertex is shifted along the wind by its height
+//	above the foot of its tree. That height is the second component of the vertex AO buffer of the object
+//	(ShaderMeshInstance::vb_ao, sim/vsTreeBend.h of the game), 0 where nothing bends. Nothing moves below the wind of a
+//	storm, and nothing within reach of the hands.
+static const float TREE_BEND_RANGE = 51.0; // meters, the value 1 in the buffer
+bool tree_bend_active()
+{
+	return dot(GetWeather().wind.direction.xz, GetWeather().wind.direction.xz) > 0.26 * 0.26;
+}
+float3 tree_bend(float3 position, float value, bool previous)
+{
+	const float height = max(value * TREE_BEND_RANGE - 1.5, 0);
+	[branch]
+	if (height <= 0)
+		return 0;
+	const float3 direction = GetWeather().wind.direction;
+	const float wind_length = length(direction.xz);
+	const float3 along = float3(direction.x, 0, direction.z) / max(wind_length, 0.0001);
+	// The gusts of the wind field, those that the leaves feel (with the same scale: the offset wraps when the origin moves)
+	const float2 uv = position.xz * (WIND_FIELD_SCALE * max(.01f, GetWeather().wind.wavesize)) + GetWeather().wind.field_offset;
+	const float2 gust = texture_wind.SampleLevel(sampler_linear_wrap, float3(uv.x, .25f, uv.y), 0).rg;
+	const float2 sway = texture_wind.SampleLevel(sampler_linear_wrap, float3(uv.x, .75f, uv.y), 0).rg;
+	const float push = 0.28 + 0.72 * (previous ? gust.g : gust.r);
+	const float side = 0.8 * (previous ? sway.g : sway.r);
+	// An arc that gets straight towards the top (GetTreeBend() of the game has the same curve)
+	const float bend = 0.16 * height * height / (height + 6) * smoothstep(0.26, 0.46, wind_length);
+	return bend * (along * push + float3(-along.z, 0, along.x) * side);
+}
+
 // VoxelSandbox: the wind bends the tufts of the blocky meadow about their roots (MaterialComponent::SetBladeBend()) instead
 //	of shifting their vertices: a vertex at the share t of the height of its tuft (the wind weight) is turned about the
 //	root by the angle of the tuft times t^1.4, so the blades bend in an arc, keep their length, and their normals turn with
