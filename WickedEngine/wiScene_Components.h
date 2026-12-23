@@ -149,6 +149,7 @@ namespace wi::scene
 			WORLD_COLOR_NOISE = 1 << 27, // slow variation of the base color over the world position, see SetWorldColorNoise()
 			GLOW_PULSE = 1 << 28, // the emissive map glows in slow waves, see SetGlowPulse()
 			BLADE_BEND = 1 << 29, // the wind bends the plants about the roots of their tufts, see SetBladeBend()
+			NOT_DRAWN = 1 << 30, // see SetNotDrawn()
 		};
 		uint32_t _flags = CAST_SHADOW;
 
@@ -360,6 +361,9 @@ namespace wi::scene
 		//	leans a little on its own and bends with the gusts at its root, its blades in an arc, their normals turned with them.
 		constexpr void SetBladeBend(bool value = true) { SetDirty(); set_flag(_flags, BLADE_BEND, value); }
 		constexpr bool IsBladeBend() const { return _flags & BLADE_BEND; }
+		// The subsets with this material are left out of every pass, without building their meshes again
+		constexpr void SetNotDrawn(bool value = true) { SetDirty(); set_flag(_flags, NOT_DRAWN, value); }
+		constexpr bool IsNotDrawn() const { return _flags & NOT_DRAWN; }
 		constexpr void SetOcclusionEnabled_Primary(bool value) { SetDirty(); set_flag(_flags, OCCLUSION_PRIMARY, value); }
 		constexpr void SetOcclusionEnabled_Secondary(bool value) { SetDirty(); set_flag(_flags, OCCLUSION_SECONDARY, value); }
 

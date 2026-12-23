@@ -1366,7 +1366,7 @@ struct alignas(16) FrameCB
 	float		padding_clusterlod1;
 	float		padding_clusterlod2;
 
-	float4		rain_blocker_mad;
+	float4		rain_blocker_mad;	// x: the texture of the map + 1, 0 without one
 	float4x4	rain_blocker_matrix;
 	float4x4	rain_blocker_matrix_inverse;
 

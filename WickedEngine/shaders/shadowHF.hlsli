@@ -398,16 +398,15 @@ inline bool rain_blocker_check(in float3 P)
 	}
 
 	[branch]
-	if (GetFrame().texture_shadowatlas_index < 0 || !any(GetFrame().rain_blocker_mad))
+	if (GetFrame().rain_blocker_mad.x <= 0)
 		return false;
 		
-	Texture2D texture_shadowatlas = bindless_textures[descriptor_index(GetFrame().texture_shadowatlas_index)];
+	Texture2D texture_rain_blocker = bindless_textures[descriptor_index(int(GetFrame().rain_blocker_mad.x) - 1)];
 	float3 shadow_pos = mul(GetFrame().rain_blocker_matrix, float4(P, 1)).xyz;
 	float3 shadow_uv = clipspace_to_uv(shadow_pos);
 	if (is_saturated(shadow_uv))
 	{
-		shadow_uv.xy = mad(shadow_uv.xy, GetFrame().rain_blocker_mad.xy, GetFrame().rain_blocker_mad.zw);
-		float shadow = texture_shadowatlas.SampleLevel(sampler_point_clamp, shadow_uv.xy, 0).r;
+		float shadow = texture_rain_blocker.SampleLevel(sampler_point_clamp, shadow_uv.xy, 0).r;
 
 		if(shadow > shadow_pos.z)
 		{
@@ -445,16 +444,15 @@ inline bool rain_blocker_check_prev(in float3 P)
 	}
 		
 	[branch]
-	if (GetFrame().texture_shadowatlas_index < 0 || !any(GetFrame().rain_blocker_mad_prev))
+	if (GetFrame().rain_blocker_mad_prev.x <= 0)
 		return false;
 		
-	Texture2D texture_shadowatlas = bindless_textures[descriptor_index(GetFrame().texture_shadowatlas_index)];
+	Texture2D texture_rain_blocker = bindless_textures[descriptor_index(int(GetFrame().rain_blocker_mad_prev.x) - 1)];
 	float3 shadow_pos = mul(GetFrame().rain_blocker_matrix_prev, float4(P, 1)).xyz;
 	float3 shadow_uv = clipspace_to_uv(shadow_pos);
 	if (is_saturated(shadow_uv))
 	{
-		shadow_uv.xy = mad(shadow_uv.xy, GetFrame().rain_blocker_mad_prev.xy, GetFrame().rain_blocker_mad_prev.zw);
-		float shadow = texture_shadowatlas.SampleLevel(sampler_point_clamp, shadow_uv.xy, 0).r;
+		float shadow = texture_rain_blocker.SampleLevel(sampler_point_clamp, shadow_uv.xy, 0).r;
 
 		if(shadow > shadow_pos.z)
 		{

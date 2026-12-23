@@ -4362,8 +4362,9 @@ using namespace vulkan_internal;
 				for (uint32_t mip = 0; mip < texture->desc.mip_levels; ++mip)
 				{
 					const SubresourceData& subresourceData = initial_data[initDataIdx++];
-					const uint32_t num_blocks_x = std::max(1u, width / block_size);
-					const uint32_t num_blocks_y = std::max(1u, height / block_size);
+					// Rounded up: a mip level whose size is no multiple of the block size ends with a partly used block
+					const uint32_t num_blocks_x = std::max(1u, (width + block_size - 1) / block_size);
+					const uint32_t num_blocks_y = std::max(1u, (height + block_size - 1) / block_size);
 					const uint32_t dst_rowpitch = num_blocks_x * data_stride;
 					const uint32_t dst_slicepitch = dst_rowpitch * num_blocks_y;
 					const uint32_t src_rowpitch = subresourceData.row_pitch;
@@ -4386,7 +4387,7 @@ using namespace vulkan_internal;
 					{
 						VkBufferImageCopy copyRegion = {};
 						copyRegion.bufferOffset = copyOffset;
-						copyRegion.bufferRowLength = src_rowpitch / data_stride * block_size;
+						copyRegion.bufferRowLength = num_blocks_x * block_size; // the rows are packed above, whatever the pitch of the source
 						copyRegion.bufferImageHeight = 0;
 
 						copyRegion.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;

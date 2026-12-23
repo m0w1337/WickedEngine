@@ -155,7 +155,6 @@ namespace wi::renderer
 		wi::vector<uint32_t> visibleLights;
 		wi::vector<wi::scene::ColliderComponent> visibleColliders;
 		wi::rectpacker::State shadow_packer;
-		wi::rectpacker::Rect rain_blocker_shadow_rect;
 		wi::vector<wi::rectpacker::Rect> visibleLightShadowRects;
 
 		std::atomic<uint32_t> object_counter;

@@ -508,6 +508,10 @@ namespace wi::scene
 	}
 	uint32_t MaterialComponent::GetFilterMask() const
 	{
+		if (IsNotDrawn())
+		{
+			return 0;
+		}
 		if (IsCustomShader())
 		{
 			wi::renderer::CustomShader customShader;

@@ -72,15 +72,14 @@ void main(uint3 DTid : SV_DispatchThreadID, uint Gid : SV_GroupIndex)
 	// Blocker shadow map check using previous frame:
 	//	This is extended with blocker position calculation for splashing
 	[branch]
-	if ((xEmitterOptions & EMITTER_OPTION_BIT_USE_RAIN_BLOCKER) && GetFrame().texture_shadowatlas_index >= 0 && any(GetFrame().rain_blocker_mad_prev))
+	if ((xEmitterOptions & EMITTER_OPTION_BIT_USE_RAIN_BLOCKER) && GetFrame().rain_blocker_mad_prev.x > 0)
 	{
-		Texture2D texture_shadowatlas = bindless_textures[descriptor_index(GetFrame().texture_shadowatlas_index)];
+		Texture2D texture_rain_blocker = bindless_textures[descriptor_index(int(GetFrame().rain_blocker_mad_prev.x) - 1)];
 		float3 shadow_pos = mul(GetFrame().rain_blocker_matrix_prev, float4(particle.position, 1)).xyz;
 		float3 shadow_uv = clipspace_to_uv(shadow_pos);
 		if (is_saturated(shadow_uv))
 		{
-			shadow_uv.xy = mad(shadow_uv.xy, GetFrame().rain_blocker_mad_prev.xy, GetFrame().rain_blocker_mad_prev.zw);
-			float shadow = texture_shadowatlas.SampleLevel(sampler_point_clamp, shadow_uv.xy, 0).r;
+			float shadow = texture_rain_blocker.SampleLevel(sampler_point_clamp, shadow_uv.xy, 0).r;
 
 			if(shadow > shadow_pos.z)
 			{

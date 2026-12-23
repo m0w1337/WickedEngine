@@ -656,9 +656,80 @@ inline float2 IsEdgeConcave(float2 encoded)
 {
 	return step(EDGE_BEVEL_CONCAVE_OFFSET * 0.75, encoded);
 }
+// VoxelSandbox: the faces of chamfered blocks carry the axis they face too, the same on the whole face: the first distance
+//	(0 to 1) is moved down by FACE_AXIS_STEP for x, twice for y, three times for z (StoreVertices in
+//	client/vsChunkMeshUpload.cpp). 0: not such a face, else the axis + 1
+static const float FACE_AXIS_STEP = 4;
+inline int GetFaceAxis(float2 encoded)
+{
+	return encoded.x < -1 ? (int)round(0.125 - encoded.x / FACE_AXIS_STEP) : 0;
+}
 inline float2 DecodeEdgeDistance(float2 encoded)
 {
+	encoded.x += FACE_AXIS_STEP * GetFaceAxis(encoded);
 	return encoded - IsEdgeConcave(encoded) * EDGE_BEVEL_CONCAVE_OFFSET;
+}
+
+// VoxelSandbox: patterns that lie on the world. Far from the origin a position in meters has too few digits for them: at 10 km
+//	it goes in steps of a millimeter, and a hash made of the sine of such numbers repeats itself, the grains of the snow
+//	stood there in a regular grid of diamonds. So the patterns take a position that repeats after WORLD_PATTERN_PERIOD and
+//	is measured from the camera (GetWorldPatternPosition), and a hash of whole numbers.
+static const float WORLD_PATTERN_PERIOD = 4096; // meters, a power of two and whole blocks
+// The way from the camera to the surface. Its derivatives are those of the position, without the steps of large numbers
+inline float3 GetCameraOffset(ShaderCamera camera, float4 svposition)
+{
+	const float2 uv = svposition.xy * camera.internal_resolution_rcp;
+	return (camera.frustum_corners.screen_to_farplane(uv) - camera.position) * (svposition.w * camera.z_far_rcp);
+}
+inline float3 GetWorldPatternPosition(float3 camera_position, float3 camera_offset)
+{
+	const float3 P = camera_position - floor(camera_position / WORLD_PATTERN_PERIOD) * WORLD_PATTERN_PERIOD + camera_offset;
+	return P - floor(P / WORLD_PATTERN_PERIOD) * WORLD_PATTERN_PERIOD;
+}
+// pcg3d, https://www.jcgt.org/published/0009/03/02/
+inline uint3 WorldHash(int3 cell)
+{
+	uint3 v = asuint(cell) * 1664525u + 1013904223u;
+	v.x += v.y * v.z;
+	v.y += v.z * v.x;
+	v.z += v.x * v.y;
+	v ^= v >> 16u;
+	v.x += v.y * v.z;
+	v.y += v.z * v.x;
+	v.z += v.x * v.y;
+	return v;
+}
+inline float3 WorldGradient(float3 cell)
+{
+	return float3(WorldHash(int3(cell)) >> 8u) * (2.0 / 16777215.0) - 1.0;
+}
+// Gradient noise like noise_gradient_3D(P * scale + offset). It goes on without a seam where the pattern position starts
+//	again: a period holds a whole number of cells, for which the scale is rounded a little. offset can grow with the time
+float WorldNoise(float3 pattern_P, float3 scale, float3 offset = 0)
+{
+	const float3 rounded = round(scale * WORLD_PATTERN_PERIOD);
+	const float3 cells = lerp(WORLD_PATTERN_PERIOD, rounded, step(0.5, rounded));
+	const float3 p = pattern_P * (rounded / WORLD_PATTERN_PERIOD) + offset;
+	const float3 i = floor(p);
+	const float3 f = p - i;
+	const float3 u = f * f * (3.0 - 2.0 * f);
+	const float3 a = i - cells * floor(i / cells);
+	const float3 b = (a + 1) * step(a + 1.5, cells);
+	return lerp(
+		lerp(lerp(dot(WorldGradient(a), f), dot(WorldGradient(float3(b.x, a.y, a.z)), f - float3(1, 0, 0)), u.x),
+			lerp(dot(WorldGradient(float3(a.x, b.y, a.z)), f - float3(0, 1, 0)), dot(WorldGradient(float3(b.x, b.y, a.z)), f - float3(1, 1, 0)), u.x), u.y),
+		lerp(lerp(dot(WorldGradient(float3(a.x, a.y, b.z)), f - float3(0, 0, 1)), dot(WorldGradient(float3(b.x, a.y, b.z)), f - float3(1, 0, 1)), u.x),
+			lerp(dot(WorldGradient(float3(a.x, b.y, b.z)), f - float3(0, 1, 1)), dot(WorldGradient(b), f - float3(1, 1, 1)), u.x), u.y), u.z);
+}
+
+// The tangent basis of the flat face, where the texture lies on the world (AddVertex in sim/vsChunkMesher.cpp). The
+//	normal of the vertices turns by 45 degrees across the chamfer, and with it the shift of the parallax mapping: on a strip
+//	narrower than the shift it drew the texture out to streaks, most of all in the inner corners.
+inline float3x3 GetFaceBasis(int face_axis, float3 N)
+{
+	return face_axis == 1 ? float3x3(0, 0, 1, 0, -1, 0, N.x < 0 ? -1 : 1, 0, 0) :
+		face_axis == 2 ? float3x3(1, 0, 0, 0, 0, 1, 0, N.y < 0 ? -1 : 1, 0) :
+		float3x3(1, 0, 0, 0, -1, 0, 0, 0, N.z < 0 ? -1 : 1);
 }
 
 // VoxelSandbox: the thing a hand aims at takes on the color of the glow and shines in it: what lies in the upright cylinder
@@ -698,9 +769,9 @@ half3 GridShimmer(float3 P, float3 N, float amount, float time)
 		return 0;
 	// The patches where the grid shows (about a third of the ground at full strength, drifting slowly), and each block
 	//	flickers on its own
-	const float patches = smoothstep(0.3, 0.6, noise_gradient_3D(P * 0.22 + float3(0.3, -time * 0.12, 0.7)) + amount * 0.25 - 0.1);
+	const float patches = smoothstep(0.3, 0.6, WorldNoise(P, 0.22, float3(0.3, -time * 0.12, 0.7)) + amount * 0.25 - 0.1);
 	const float3 block = floor(cell + 0.5 * N);
-	const float seed = frac(sin(dot(block, float3(12.9898, 78.233, 37.719))) * 43758.5453);
+	const float seed = float(WorldHash(int3(block)).x >> 8u) / 16777215.0;
 	const float flicker = 0.55 + 0.45 * sin(time * (3 + 5 * seed) + seed * 40);
 	const half3 color = half3(0.62, 0.50, 1.0);
 	return color * (half)(line_light * patches * flicker * amount * 0.8);
@@ -1883,7 +1954,12 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	Surface surface;
 	surface.init();
 	surface.P = input.GetPos3D();
-	surface.V = input.GetViewVector();
+	const ShaderCamera pattern_camera = GetCameraIndexed(input.GetCameraIndex());
+	const bool pattern_ortho = pattern_camera.IsOrtho();
+	// (the way from the camera; with an orthogonal camera the position itself, only for the derivatives)
+	const float3 camera_offset = pattern_ortho ? surface.P : GetCameraOffset(pattern_camera, input.pos);
+	const float3 pattern_P = GetWorldPatternPosition(pattern_ortho ? 0 : pattern_camera.position, camera_offset);
+	surface.V = pattern_ortho ? input.GetViewVector() : -camera_offset;
 	float dist = length(surface.V);
 	surface.V /= dist;
 	
@@ -1936,7 +2012,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	[branch]
 	if (material.IsThinSurface())
 	{
-		const float3 sheet = cross(ddx_coarse(surface.P), ddy_coarse(surface.P));
+		const float3 sheet = cross(ddx_coarse(camera_offset), ddy_coarse(camera_offset));
 		if (IsLeafCard(edge_encoded) && dot(sheet, sheet) > 1e-20)
 		{
 			surface.sheet_normal = (half3)(normalize(sheet) * (dot(sheet, surface.V) < 0 ? -1 : 1));
@@ -1969,8 +2045,8 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 		if (material.IsParallaxEdgeFade() && material.IsEdgeBevel())
 		{
 			// Unchamfered blocks (IsEdgeBevel) fade parallax over 12 cm from sharp 90-degree edges so the shifted
-			//	texture doesn't clash across a razor edge. Chamfered blocks (!IsEdgeBevel) keep full parallax relief
-			//	all the way across the smooth bevel:
+			//	texture doesn't clash across a razor edge. Chamfered blocks (!IsEdgeBevel) keep the relief of the flat
+			//	face all the way across the bevel (GetFaceBasis):
 			static const half PARALLAX_EDGE_FADE_DISTANCE = 0.12;
 			const float2 edge_distance = DecodeEdgeDistance(edge_encoded);
 			const float edge_min = min(edge_distance.x, edge_distance.y);
@@ -1985,7 +2061,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 		ParallaxOcclusionMapping_Impl(
 			uvsets,
 			surface.V,
-			TBN,
+			GetFaceAxis(edge_encoded) > 0 ? (half3x3)GetFaceBasis(GetFaceAxis(edge_encoded), input.nor) : (half3x3)TBN,
 			parallax_strength,
 			tex,
 			uv,
@@ -2342,7 +2418,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 			: 0.5;
 		const float pom_fade_dist = saturate((16.0 - dist) * (1.0 / 6.0));
 		const float pom_depth_m = (float)material.GetParallaxOcclusionMapping() * meters_per_uv * pom_fade_dist;
-		const float3 P_pom = surface.P
+		const float3 P_pom = pattern_P
 			+ (T_unit * pom_uv_delta.x + B_unit * pom_uv_delta.y) * meters_per_uv
 			- N_geom * ((1.0 - rock_h) * pom_depth_m * 0.65);
 
@@ -2406,8 +2482,8 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 			}
 			const float t_rock = z_rock / max(dot(V_ray, N_geom), 0.28);
 
-			const float3 P_surf_grid = mul(R_grid, surface.P);
-			const float3 P_mid_grid = mul(R_grid, surface.P + D_world * 0.010);
+			const float3 P_surf_grid = mul(R_grid, pattern_P);
+			const float3 P_mid_grid = mul(R_grid, pattern_P + D_world * 0.010);
 			const float3 D_dir_grid = mul(R_grid, D_world);
 
 			float gem_t = 1e6;
@@ -2578,7 +2654,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 					if (sparkle_strength > 0.0)
 					{
 						const float glitter_fade = saturate(1.0 - max(dist - 16.0, 0.0) * 0.06);
-						const float3 P_hit = surface.P + D_world * gem_t;
+						const float3 P_hit = pattern_P + D_world * gem_t;
 						const half3 glit = EvalOreGemGlitter(P_hit, surface.V, ore_seed);
 						surface.emissiveColor += glit * (half)(sparkle_strength * mask * glitter_fade);
 					}
@@ -2602,7 +2678,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 			const float rock_h_mac0 = has_disp
 				? (float)material.textures[DISPLACEMENTMAP].SampleLevel(sampler_objectshader, float4(uv0_pre_pom, uv0_pre_pom), 3.5).r
 				: 0.5;
-			const float field_0 = (ore_taper > 0.001) ? EvalOreVeinField(surface.P, coverage, ore_scale, style_blend, ore_seed) : -1.0;
+			const float field_0 = (ore_taper > 0.001) ? EvalOreVeinField(pattern_P, coverage, ore_scale, style_blend, ore_seed) : -1.0;
 			const float signed_0 = (ore_taper > 0.001)
 				? ((field_0 + (0.5 - rock_h_mac0) * rock_height_bias * 0.085 * ore_taper) - (1.0 - coverage * ore_taper))
 				: -1.0;
@@ -2619,11 +2695,11 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 				const float r_mac_px = has_disp ? (float)material.textures[DISPLACEMENTMAP].SampleLevel(sampler_objectshader, float4(uv_px, uv_px), 3.5).r : 0.5;
 				const float r_mac_py = has_disp ? (float)material.textures[DISPLACEMENTMAP].SampleLevel(sampler_objectshader, float4(uv_py, uv_py), 3.5).r : 0.5;
 				float dummy_df_px, dummy_df_py;
-				const float taper_px = EvalOreDepositTaper(ore_edge_raw, uv_px, material.texMulAdd.xy, surface.P + T_unit * step_m, ore_seed, dummy_df_px);
-				const float taper_py = EvalOreDepositTaper(ore_edge_raw, uv_py, material.texMulAdd.xy, surface.P + B_unit * step_m, ore_seed, dummy_df_py);
-				const float signed_px = (EvalOreVeinField(surface.P + T_unit * step_m, coverage, ore_scale, style_blend, ore_seed)
+				const float taper_px = EvalOreDepositTaper(ore_edge_raw, uv_px, material.texMulAdd.xy, pattern_P + T_unit * step_m, ore_seed, dummy_df_px);
+				const float taper_py = EvalOreDepositTaper(ore_edge_raw, uv_py, material.texMulAdd.xy, pattern_P + B_unit * step_m, ore_seed, dummy_df_py);
+				const float signed_px = (EvalOreVeinField(pattern_P + T_unit * step_m, coverage, ore_scale, style_blend, ore_seed)
 					+ (0.5 - r_mac_px) * rock_height_bias * 0.085 * taper_px) - (1.0 - coverage * taper_px);
-				const float signed_py = (EvalOreVeinField(surface.P + B_unit * step_m, coverage, ore_scale, style_blend, ore_seed)
+				const float signed_py = (EvalOreVeinField(pattern_P + B_unit * step_m, coverage, ore_scale, style_blend, ore_seed)
 					+ (0.5 - r_mac_py) * rock_height_bias * 0.085 * taper_py) - (1.0 - coverage * taper_py);
 				const float2 grad_s_m = float2(signed_px - signed_0, signed_py - signed_0) / step_m;
 				const float2 grad_s_uv = grad_s_m * meters_per_uv;
@@ -2672,7 +2748,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 						uv0_pre_pom - Z_start * v_uv_per_m, uv0_pre_pom, signed_0, grad_s_uv,
 						has_disp, disp_tex, sheen_tex, uv_dx, uv_dy, ore_uv_off, uv_scale, ore_dx, ore_dy,
 						host_relief_m, groove_w, groove_depth_m, base_lift_m, crystal_amp_m, is_coal, is_noble_metal,
-						surface.P, T_unit, B_unit, abs(N_geom), meters_per_uv, ore_seed
+						pattern_P, T_unit, B_unit, abs(N_geom), meters_per_uv, ore_seed
 					);
 					float cur_Z = Z_start;
 					float cur_surf = prev_surf;
@@ -2686,7 +2762,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 							uv0_pre_pom - cur_Z * v_uv_per_m, uv0_pre_pom, signed_0, grad_s_uv,
 							has_disp, disp_tex, sheen_tex, uv_dx, uv_dy, ore_uv_off, uv_scale, ore_dx, ore_dy,
 							host_relief_m, groove_w, groove_depth_m, base_lift_m, crystal_amp_m, is_coal, is_noble_metal,
-							surface.P, T_unit, B_unit, abs(N_geom), meters_per_uv, ore_seed
+							pattern_P, T_unit, B_unit, abs(N_geom), meters_per_uv, ore_seed
 						);
 						if (cur_Z >= cur_surf)
 						{
@@ -2735,7 +2811,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 								uv_k, uv0_pre_pom, signed_0, grad_s_uv,
 								has_disp, disp_tex, sheen_tex, uv_dx, uv_dy, ore_uv_off, uv_scale, ore_dx, ore_dy,
 								host_relief_m, groove_w, groove_depth_m, base_lift_m, crystal_amp_m, is_coal, is_noble_metal,
-								surface.P, T_unit, B_unit, abs(N_geom), meters_per_uv, ore_seed
+								pattern_P, T_unit, B_unit, abs(N_geom), meters_per_uv, ore_seed
 							);
 							if (Z_surf_k < Z_ray_k)
 							{
@@ -2749,7 +2825,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 				}
 
 				const float2 duv_hit = uv_hit - uv0_pre_pom;
-				const float3 P_hit = surface.P + (T_unit * duv_hit.x + B_unit * duv_hit.y) * meters_per_uv;
+				const float3 P_hit = pattern_P + (T_unit * duv_hit.x + B_unit * duv_hit.y) * meters_per_uv;
 				float deposit_fade_hit;
 				const float taper_hit = EvalOreDepositTaper(ore_edge_raw, uv_hit, material.texMulAdd.xy, P_hit, ore_seed, deposit_fade_hit);
 				const float r_mac_hit = has_disp
@@ -3020,7 +3096,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	[branch]
 	if (material.IsEdgeBevel())
 	{
-		surface.N = EdgeBevelNormal(surface.N, surface.P, edge_encoded, material.GetEdgeBevel());
+		surface.N = EdgeBevelNormal(surface.N, camera_offset, edge_encoded, material.GetEdgeBevel());
 #ifdef OBJECTSHADER_USE_TANGENT
 		// The normal map is applied on the rounded surface:
 		TBN[2] = surface.N;
@@ -3104,7 +3180,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 		[branch]
 		if (darkening > 0.3)
 		{
-			const half patches = (half)saturate(noise_gradient_3D(surface.P * 0.7) * 1.2 + 0.5);
+			const half patches = (half)saturate(WorldNoise(pattern_P, 0.7) * 1.2 + 0.5);
 			const half level = (half)saturate(input.nor.y * 4 - 3);
 			// A sharp border: between damp and puddle the roughness passes the medium range, which reflects the bright sky
 			//	widely and showed as light outlines around the puddles:
@@ -3112,7 +3188,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 			film = film_strength * lerp(0.4, 2.0, puddle);
 			// On walls the water runs down in streaks, they are fixed in the world:
 			const half wall = (half)saturate(1.5 - abs(input.nor.y) * 2);
-			const half streak = wall > 0 ? (half)smoothstep(-0.15, 0.35, noise_gradient_3D(surface.P * float3(2.3, 0.28, 2.3))) : 0;
+			const half streak = wall > 0 ? (half)smoothstep(-0.15, 0.35, WorldNoise(pattern_P, float3(2.3, 0.28, 2.3))) : 0;
 			film = lerp(film, film_strength * lerp(0.5, 1.7, streak), wall);
 			wall_darkening = lerp(1.0, lerp(0.95, 1.3, streak), wall);
 		}
@@ -3133,13 +3209,16 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	if (material.IsRainWetness() && GetWeather().snow_line_range > 0 && !under_water && (rain_reach > 0.01 || rain_kind == 3))
 	{
 		const float3 snow_P = surface.P;
-		const float2 snow_dx = ddx_coarse(snow_P.xz);
-		const float2 snow_dy = ddy_coarse(snow_P.xz);
-		const float2 snow_dy_P = float2(ddx_coarse(snow_P.y), ddy_coarse(snow_P.y));
-		const float snow_large = noise_gradient_3D(snow_P * 0.11); // a ragged line and drifts
+		const float2 snow_dx = ddx_coarse(camera_offset.xz);
+		const float2 snow_dy = ddy_coarse(camera_offset.xz);
+		const float2 snow_dy_P = float2(ddx_coarse(camera_offset.y), ddy_coarse(camera_offset.y));
+		const float snow_large = WorldNoise(pattern_P, 0.11); // a ragged line and drifts
 		const float above = snow_P.y - (GetWeather().snow_line + snow_climate * GetWeather().snow_line_range) + snow_large * 6.0;
 		// The fallen snow, and the snow that stays all the time high above the line:
-		const float snow_amount = max(GetWeather().snow_cover * smoothstep(-6.0, 6.0, above), smoothstep(20.0, 70.0, above));
+		float snow_amount = max(GetWeather().snow_cover * smoothstep(-6.0, 6.0, above), smoothstep(20.0, 70.0, above));
+		// Near the line the snow mesh is closed before the drifts are. Where it has no room (a step of one block) and beyond its
+		//	distance the ground must not show through either, so the cover is at least what the depth makes it:
+		snow_amount = max(snow_amount, smoothstep(0.01, 0.05, SnowDepth(snow_P.y, snow_climate)));
 		[branch]
 		if (snow_amount > 0.01 || rain_kind == 3)
 		{
@@ -3148,6 +3227,17 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 			// Walls hold a thinner cover with gaps, the wind blows it there:
 			const float snow_wall = rain_kind == 0 ? saturate(1.5 - abs(input.nor.y) * 2) : 0;
 			facing = max(facing, 0.45 * snow_wall);
+			[branch]
+			if (rain_kind == 0 && facing < 1)
+			{
+				const float2 snow_edge = abs(DecodeEdgeDistance(edge_encoded));
+				// The chamfer at the top of a wall belongs to the cover above it: the snow hangs a little over the edge
+				if (surface.N.y > 0.25 && input.nor.y > -0.5)
+					facing = max(facing, saturate(surface.N.y * 1.6) * (1 - saturate(min(snow_edge.x, snow_edge.y) * 20 - 1)));
+				// Deep snow covers a step of one block. On narrow ledges the snow mesh runs out to nothing, the bare steps looked
+				//	like holes in the cover. (The game gives those sides the full rain, other walls .85 of it: STEP_RAIN)
+				facing = max(facing, snow_wall * 0.9 * smoothstep(0.05, 0.15, SnowDepth(snow_P.y, snow_climate)) * saturate((rain_reach - 0.88) * 10));
+			}
 			if (rain_kind == 1)
 				facing = max(facing, 0.35); // the twigs of the crowns hold it on the sides too
 			else if (rain_kind == 2)
@@ -3156,11 +3246,22 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 			const float snow_warm = material.IsBlockLight() ? smoothstep(7.5, 9.5, input.ao_wet.z * 15.0 + snow_large) : 0.0;
 			const float exposure = saturate(rain_reach * 1.15) * facing * (1 - snow_warm);
 			// It starts in spots and closes, the spots are fixed in the world:
-			const float snow_fine = noise_gradient_3D(snow_P * 1.7) * 0.5 + noise_gradient_3D(snow_P * 6.3) * 0.25;
-			const float threshold = saturate(0.55 + snow_fine * 0.45 + snow_large * 0.2);
+			const float snow_fine = WorldNoise(pattern_P, 1.7) * 0.5 + WorldNoise(pattern_P, 6.3) * 0.25;
+			float threshold = 0.55 + snow_fine * 0.45 + snow_large * 0.2;
+#if defined(OBJECTSHADER_USE_UVSETS) && defined(OBJECTSHADER_USE_TANGENT) && defined(PARALLAXOCCLUSIONMAPPING)
+			// It lies in the hollows of the relief first and leaves its ridges bare, on a wall it stays on the ledges:
+			[branch]
+			if (rain_kind == 0 && material.textures[DISPLACEMENTMAP].IsValid())
+			{
+				const float relief_height = material.textures[DISPLACEMENTMAP].Sample(sampler_objectshader, uvsets).r;
+				const float ledge = surface.N.y - normalize(input.nor).y;
+				threshold += (relief_height - 0.5) * lerp(0.7, 0.35, snow_wall) - ledge * 0.6 * snow_wall;
+			}
+#endif // OBJECTSHADER_USE_UVSETS && OBJECTSHADER_USE_TANGENT && PARALLAXOCCLUSIONMAPPING
+			threshold = saturate(threshold);
 			const float snow_filled = snow_amount * exposure;
 			// The first flakes lie as a dust of single grains, then the spots grow together:
-			const float snow_grain = noise_gradient_3D(snow_P * 31.0) * 0.5 + 0.5;
+			const float snow_grain = WorldNoise(pattern_P, 31.0) * 0.5 + 0.5;
 			const float snow_dust = smoothstep(0.75, 0.45, snow_grain + 0.35 - snow_filled * 1.6) * saturate(snow_filled * 5.0) * (rain_kind == 0 ? lerp(0.55, 0.15, snow_wall) : 0.15);
 			const float snow = rain_kind == 3 ? 1.0 : // the snow mesh itself
 				max(snow_dust, smoothstep(threshold - 0.15, threshold + 0.15, snow_filled * 1.3) * saturate(snow_filled * 4.0));
@@ -3169,20 +3270,20 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 			if (rain_kind == 3 && !snow_block)
 			{
 				// The mesh is lifted by the shader, its slope is seen from the positions. Softened towards the top:
-				float3 slope = normalize(cross(ddx_coarse(snow_P), ddy_coarse(snow_P)));
+				float3 slope = normalize(cross(ddx_coarse(camera_offset), ddy_coarse(camera_offset)));
 				slope = dot(slope, surface.V) < 0 ? -slope : slope;
 				snow_normal = normalize(lerp(float3(0, 1, 0), slope, 0.5));
 			}
 			const float3 snow_face = snow_normal;
 			// The texture lies on the side of the world that the surface faces:
 			const float3 snow_axis = abs(input.nor);
-			float2 snow_uv = snow_P.xz * 0.5;
+			float2 snow_uv = pattern_P.xz * 0.5;
 			float2 snow_uv_dx = snow_dx * 0.5;
 			float2 snow_uv_dy = snow_dy * 0.5;
 			if (snow_axis.y < max(snow_axis.x, snow_axis.z))
 			{
 				const bool along_z = snow_axis.x > snow_axis.z;
-				snow_uv = float2(along_z ? snow_P.z : snow_P.x, snow_P.y) * 0.5;
+				snow_uv = float2(along_z ? pattern_P.z : pattern_P.x, pattern_P.y) * 0.5;
 				snow_uv_dx = float2(along_z ? snow_dx.y : snow_dx.x, snow_dy_P.x) * 0.5;
 				snow_uv_dy = float2(along_z ? snow_dy.y : snow_dy.x, snow_dy_P.y) * 0.5;
 			}
@@ -3205,14 +3306,19 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 			surface.f0 = lerp(surface.f0, 0.02, (half)snow);
 			surface.roughness = lerp(surface.roughness, 0.8, (half)snow);
 			if (rain_kind != 2)
-				surface.N = normalize(lerp(surface.N, snow_normal, snow * (1 - 0.5 * snow_wall))); // thin on walls, the relief below shows
+			{
+				// Thin snow follows what it lies on: the relief stays until the cover is nearly closed, on walls it always shows
+				//	(turned at the same pace as the color, a dust of snow looked like a cloth drawn over the block)
+				const float snow_closed = rain_kind == 0 ? smoothstep(0.7, 1.0, snow) * (1 - 0.7 * snow_wall) : snow;
+				surface.N = normalize(lerp(surface.N, snow_normal, snow_closed));
+			}
 			// The glitter of the diamonds on the snow, with bigger and sparser points. It gets the light below, with the
 			//	shadows. Farther away the points are smaller than a pixel and would flicker:
 			const float glitter_fade = saturate((16.0 - dist) / 10.0);
 			[branch]
 			if (glitter_fade > 0 && snow > 0.3)
 			{
-				const float3 glitter_P = snow_P * 0.42;
+				const float3 glitter_P = pattern_P * 0.42;
 				const uint glitter_hash = OreHash3(int3(floor(glitter_P * 290.0 + 43.7 * 4.3)));
 				if ((glitter_hash & 3u) == 0)
 					snow_glitter = EvalOreGemGlitter(glitter_P, surface.V, 43.7) * (half)(glitter_fade * snow * 1.8);
@@ -3324,7 +3430,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	[branch]
 	if (GetWeather().grid_shimmer > 0 && material.IsBlockLight() && material.GetAlphaTest() == 0)
 	{
-		surface.emissiveColor += GridShimmer(surface.P, normalize(input.nor), GetWeather().grid_shimmer, GetTime());
+		surface.emissiveColor += GridShimmer(pattern_P, normalize(input.nor), GetWeather().grid_shimmer, GetTime());
 	}
 	// VoxelSandbox: the thing a hand aims at glows (FocusGlow), the left and the right hand
 	FocusGlow(surface.P, GetWeather().focus_place[0], GetWeather().focus_glow[0], surface.baseColor, surface.emissiveColor);
@@ -3424,7 +3530,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	if (GetWeather().snow_line_range > 0 && input.atl.x > 0.5 && !(material.IsVertexFlow() && dot(edge_encoded, edge_encoded) > 0.1 * 0.1))
 	{
 		const float ice_amount = IceAmount(surface.P.y - 0.03, input.atl);
-		const float ice_edge = noise_gradient_3D(float3(surface.P.x, 0, surface.P.z) * 0.23) * 0.35 + noise_gradient_3D(float3(surface.P.x, 7, surface.P.z) * 1.1) * 0.2;
+		const float ice_edge = WorldNoise(pattern_P, float3(0.23, 0, 0.23)) * 0.35 + WorldNoise(pattern_P, float3(1.1, 0, 1.1), float3(0, 7.7, 0)) * 0.2;
 		ice = (half)(smoothstep(0.0, 0.12, ice_amount * 1.5 - 0.35 + ice_edge) * step(0.02, ice_amount) * smoothstep(0.6, 0.7, input.atl.x));
 		ice = ice_amount > 0.98 ? (half)smoothstep(0.6, 0.7, input.atl.x) : ice;
 	}
@@ -3502,8 +3608,8 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	//	ground of a shallow pond was smeared into pale blots (VoxelSandbox)
 	surface.bumpColor.rg *= water_normal_strength * (1 + 0.25 * max(water_chop - 1, 0)) / max(water_chop, 1.0h);
 	half ice_opacity = 0;
-	const float2 ice_dx = ddx_coarse(surface.P.xz);
-	const float2 ice_dy = ddy_coarse(surface.P.xz);
+	const float2 ice_dx = ddx_coarse(camera_offset.xz);
+	const float2 ice_dy = ddy_coarse(camera_offset.xz);
 	[branch]
 	if (ice > 0)
 	{
@@ -3512,8 +3618,8 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 		const float ice_fade = saturate(1.0 - water_cam_dist / 60.0);
 		const float3 ice_V = surface.V;
 		const float2 ice_below = ice_xz - ice_V.xz / max(abs(ice_V.y), 0.25) * 0.07;
-		const float ice_large = noise_gradient_3D(float3(ice_xz.x, 3, ice_xz.y) * 0.16);
-		const float ice_medium = noise_gradient_3D(float3(ice_xz.x, 11, ice_xz.y) * 0.9);
+		const float ice_large = WorldNoise(pattern_P, float3(0.16, 0, 0.16), float3(0, 0.48, 0));
+		const float ice_medium = WorldNoise(pattern_P, float3(0.9, 0, 0.9), float3(0, 9.9, 0));
 		const float ice_warp = ice_medium * 0.25;
 		// Long thin cracks that break off in places, and wide faint ones deeper in the ice:
 		const float crack_width = 0.004 + 0.02 * saturate(water_cam_dist / 40.0);
@@ -4030,8 +4136,8 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 			if (foam_strength > 0.02 && shore_depth < 0.45)
 			{
 				const float foam_time = GetTime();
-				const float foam_large = noise_gradient_3D(float3(surface.P.x * 1.6, foam_time * 0.22, surface.P.z * 1.6));
-				const float foam_fine = noise_gradient_3D(float3(surface.P.x * 6.5, foam_time * 0.55 + 17.0, surface.P.z * 6.5));
+				const float foam_large = WorldNoise(pattern_P, float3(1.6, 0, 1.6), float3(0, foam_time * 0.22, 0));
+				const float foam_fine = WorldNoise(pattern_P, float3(6.5, 0, 6.5), float3(0, foam_time * 0.55 + 17.0, 0));
 				const float foam_reach = (0.05 + 0.3 * foam_strength) * (0.65 + 0.5 * foam_large); // meters of depth
 				const float foam_band = smoothstep(foam_reach, 0.01, shore_depth) * smoothstep(0.0, 0.02, shore_depth);
 				const float foam_lace = smoothstep(-0.2, 0.4, foam_fine + 0.5 * foam_large);
@@ -4050,9 +4156,10 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 			[branch]
 			if (water_side && water_flow_speed > 0.3)
 			{
-				const float fall_across = surface.P.x + surface.P.z, fall_time = GetTime();
-				const float streak = noise_gradient_3D(float3(fall_across * 5.0, surface.P.y * 0.9 + fall_time * 2.2, 3.1));
-				const float churn = noise_gradient_3D(float3(fall_across * 2.1, surface.P.y * 2.4 + fall_time * 3.0, 9.7));
+				const float3 fall_P = float3(pattern_P.x + pattern_P.z, pattern_P.y, 0);
+				const float fall_time = GetTime();
+				const float streak = WorldNoise(fall_P, float3(5.0, 0.9, 0), float3(0, fall_time * 2.2, 3.1));
+				const float churn = WorldNoise(fall_P, float3(2.1, 2.4, 0), float3(0, fall_time * 3.0, 9.7));
 				falling_white = (half)(smoothstep(0.3, 0.9, water_flow_speed) * saturate(0.45 + 0.9 * streak + 0.5 * churn) * 0.8) * (1 - ice);
 			}
 			const half water_foam = max(max(whitecap, white_water), falling_white);

@@ -161,6 +161,22 @@ bool DEBUG_MESHLETS = false;
 
 Texture shadowMapAtlas;
 Texture shadowMapAtlas_Transparent;
+
+// What lies above, for the rain: the depth seen from the sky around the camera. The world changes slowly and the map is
+//	coarse, so it is not drawn anew in every frame but over a few of them, a part of the objects in each, into a second
+//	texture that takes the place of the first when it is complete (DrawRainBlocker).
+struct RainBlocker
+{
+	static constexpr int RESOLUTION = 192;
+	static constexpr float RADIUS = 45; // meters: the rain falls up to 40 m from the camera (Scene::RunWeatherUpdateSystem)
+	static constexpr uint32_t FRAMES = 8;
+	Texture depth[2];
+	int front = -1; // the complete one
+	XMFLOAT4X4 front_matrix = wi::math::IDENTITY_MATRIX;
+	uint32_t part = 0; // of the other one, that comes next
+	uint64_t last_frame = 0;
+};
+RainBlocker rain_blocker;
 int max_shadow_resolution_2D = 1024;
 int max_shadow_resolution_cube = 256;
 
@@ -2261,8 +2277,7 @@ void LoadShaders()
 									case RENDERPASS_RAINBLOCKER:
 									{
 										RenderPassInfo renderpass_info;
-										renderpass_info.rt_count = 1;
-										renderpass_info.rt_formats[0] = format_rendertarget_shadowmap; // Note: crash on Apple when rendertarget format is not set while renderpass has rendertarget (even though we do't use pixel shader for these)
+										renderpass_info.rt_count = 0; // (only depth, see DrawRainBlocker)
 										renderpass_info.ds_format = format_depthbuffer_shadowmap;
 										PipelineState pso;
 										device->CreatePipelineState(&desc, &pso, &renderpass_info);
@@ -4143,7 +4158,7 @@ void UpdateVisibility(Visibility& vis)
 	}
 
 	// Shadow atlas packing:
-	if ((IsShadowsEnabled() && (vis.flags & Visibility::ALLOW_SHADOW_ATLAS_PACKING) && !vis.visibleLights.empty()) || vis.scene->weather.rain_amount > 0)
+	if (IsShadowsEnabled() && (vis.flags & Visibility::ALLOW_SHADOW_ATLAS_PACKING) && !vis.visibleLights.empty())
 	{
 		auto range = wi::profiler::BeginRangeCPU("Shadowmap packing");
 		float iterative_scaling = 1;
@@ -4151,14 +4166,6 @@ void UpdateVisibility(Visibility& vis)
 		while (iterative_scaling > 0.03f)
 		{
 			vis.shadow_packer.clear();
-			if (vis.scene->weather.rain_amount > 0)
-			{
-				// Rain blocker:
-				wi::rectpacker::Rect rect = {};
-				rect.id = -1;
-				rect.w = rect.h = 128;
-				vis.shadow_packer.add_rect(rect);
-			}
 			for (uint32_t lightIndex : vis.visibleLights)
 			{
 				const LightComponent& light = vis.scene->lights[lightIndex];
@@ -4229,19 +4236,6 @@ void UpdateVisibility(Visibility& vis)
 				{
 					for (auto& rect : vis.shadow_packer.rects)
 					{
-						if (rect.id == -1)
-						{
-							// Rain blocker:
-							if (rect.was_packed)
-							{
-								vis.rain_blocker_shadow_rect = rect;
-							}
-							else
-							{
-								vis.rain_blocker_shadow_rect = {};
-							}
-							continue;
-						}
 						uint32_t lightIndex = uint32_t(rect.id);
 						wi::rectpacker::Rect& lightrect = vis.visibleLightShadowRects[lightIndex];
 						const LightComponent& light = vis.scene->lights[lightIndex];
@@ -4440,19 +4434,21 @@ void UpdatePerFrameData(
 
 	if (scene.weather.rain_amount > 0)
 	{
+		// The map that is complete, also for what still works with the previous frame. x: its texture + 1, 0: there is none
+		const RainBlocker& map = rain_blocker;
+		if (map.front >= 0)
+		{
+			frameCB.rain_blocker_mad = XMFLOAT4(float(device->GetDescriptorIndex(&map.depth[map.front], SubresourceType::SRV) + 1), 0, 0, 0);
+			frameCB.rain_blocker_matrix = map.front_matrix;
+			XMStoreFloat4x4(&frameCB.rain_blocker_matrix_inverse, XMMatrixInverse(nullptr, XMLoadFloat4x4(&map.front_matrix)));
+		}
+		else
+		{
+			frameCB.rain_blocker_mad = {};
+		}
 		frameCB.rain_blocker_mad_prev = frameCB.rain_blocker_mad;
 		frameCB.rain_blocker_matrix_prev = frameCB.rain_blocker_matrix;
 		frameCB.rain_blocker_matrix_inverse_prev = frameCB.rain_blocker_matrix_inverse;
-		frameCB.rain_blocker_mad = XMFLOAT4(
-			float(vis.rain_blocker_shadow_rect.w) / float(shadowMapAtlas.desc.width),
-			float(vis.rain_blocker_shadow_rect.h) / float(shadowMapAtlas.desc.height),
-			float(vis.rain_blocker_shadow_rect.x) / float(shadowMapAtlas.desc.width),
-			float(vis.rain_blocker_shadow_rect.y) / float(shadowMapAtlas.desc.height)
-		);
-		SHCAM shcam;
-		CreateDirLightShadowCams(vis.scene->rain_blocker_dummy_light, *vis.camera, &shcam, 1, vis.rain_blocker_shadow_rect);
-		XMStoreFloat4x4(&frameCB.rain_blocker_matrix, shcam.view_projection);
-		XMStoreFloat4x4(&frameCB.rain_blocker_matrix_inverse, XMMatrixInverse(nullptr, shcam.view_projection));
 	}
 
 	frameCB.temporalaa_samplerotation = 0;
@@ -6927,6 +6923,104 @@ void SetShadowPropsCube(int resolution)
 	max_shadow_resolution_cube = resolution;
 }
 
+// The next part of the RainBlocker
+void DrawRainBlocker(const Visibility& vis, CommandList cmd)
+{
+	static SHCAM shcam; // of the map that is being drawn
+	RainBlocker& map = rain_blocker;
+	if (!map.depth[0].IsValid())
+	{
+		TextureDesc desc;
+		desc.width = desc.height = RainBlocker::RESOLUTION;
+		desc.format = format_depthbuffer_shadowmap;
+		desc.bind_flags = BindFlag::DEPTH_STENCIL | BindFlag::SHADER_RESOURCE;
+		desc.layout = ResourceState::SHADER_RESOURCE;
+		for (Texture& texture : map.depth)
+		{
+			device->CreateTexture(&desc, nullptr, &texture);
+			device->SetName(&texture, "rain_blocker");
+		}
+	}
+	const uint64_t frame = device->GetFrameCount();
+	if (map.front >= 0 && frame > map.last_frame + 60)
+		map.front = -1; // it didn't rain for a while
+	map.last_frame = frame;
+	const bool whole = map.front < 0; // the first one at once
+	if (whole)
+		map.part = 0;
+	Texture& target = map.depth[map.front == 0 ? 1 : 0];
+
+	const bool begins = map.part == 0;
+	if (begins)
+	{
+		wi::rectpacker::Rect rect = {};
+		rect.w = rect.h = RainBlocker::RESOLUTION;
+		const Sphere around(vis.camera->Eye, RainBlocker::RADIUS);
+		CreateDirLightShadowCams(vis.scene->rain_blocker_dummy_light, *vis.camera, &shcam, 1, rect, &around, 1);
+	}
+
+	device->EventBegin("Rain Blocker", cmd);
+	const RenderPassImage rp[] = {
+		RenderPassImage::DepthStencil(
+			&target,
+			begins ? RenderPassImage::LoadOp::CLEAR : RenderPassImage::LoadOp::LOAD,
+			RenderPassImage::StoreOp::STORE,
+			ResourceState::SHADER_RESOURCE,
+			ResourceState::DEPTHSTENCIL,
+			ResourceState::SHADER_RESOURCE
+		),
+	};
+	device->RenderPassBegin(rp, arraysize(rp), cmd);
+
+	static thread_local RenderQueue queue;
+	queue.init();
+	for (size_t i = 0; i < vis.scene->aabb_objects.size(); ++i)
+	{
+		// (by the entity: the places of the objects change when others are removed)
+		if (!whole && uint32_t(vis.scene->objects.GetEntity(i)) % RainBlocker::FRAMES != map.part)
+			continue;
+		const AABB& aabb = vis.scene->aabb_objects[i];
+		if ((aabb.layerMask & vis.layerMask) == 0)
+			continue;
+		const ObjectComponent& object = vis.scene->objects[i];
+		if (object.IsRenderable() && shcam.frustum.CheckBoxFast(aabb))
+		{
+			queue.add(object.mesh_index, uint32_t(i), 0, object.sort_bits);
+		}
+	}
+	if (!queue.empty())
+	{
+		CameraCB cb = camera_cb_null;
+		XMStoreFloat4x4(&cb.cameras[0].view_projection, shcam.view_projection);
+		for (int i = 0; i < arraysize(cb.cameras[0].frustum.planes); ++i)
+		{
+			cb.cameras[0].frustum.planes[i] = shcam.frustum.planes[i];
+		}
+		device->BindDynamicConstantBuffer(cb, CBSLOT_RENDERER_CAMERA, cmd);
+
+		Viewport vp;
+		vp.width = float(RainBlocker::RESOLUTION);
+		vp.height = float(RainBlocker::RESOLUTION);
+		device->BindViewports(1, &vp, cmd);
+		wi::graphics::Rect scissor;
+		scissor.from_viewport(vp);
+		device->BindScissorRects(1, &scissor, cmd);
+
+		queue.sort_opaque();
+		RenderMeshes(vis, queue, RENDERPASS_RAINBLOCKER, FILTER_OBJECT_ALL, cmd);
+	}
+	device->RenderPassEnd(cmd);
+	device->EventEnd(cmd);
+
+	if (whole || ++map.part >= RainBlocker::FRAMES)
+	{
+		// (the constants of this frame still have the other one: it is drawn over from the next frame on)
+		map.part = 0;
+		map.front = map.front == 0 ? 1 : 0;
+		XMStoreFloat4x4(&map.front_matrix, shcam.view_projection);
+	}
+}
+
 void DrawShadowmaps(
 	const Visibility& vis,
 	CommandList cmd
@@ -6934,9 +7028,14 @@ void DrawShadowmaps(
 {
 	if (IsWireRender() || !IsShadowsEnabled())
 		return;
+	if (vis.scene->weather.rain_amount > 0)
+	{
+		BindCommonResources(cmd);
+		DrawRainBlocker(vis, cmd);
+	}
 	if (!shadowMapAtlas.IsValid())
 		return;
-	if (vis.visibleLights.empty() && vis.scene->weather.rain_amount <= 0)
+	if (vis.visibleLights.empty())
 		return;
 
 	ScopedCPUProfiling("Shadowmap Rendering");
@@ -7376,55 +7475,6 @@ void DrawShadowmaps(
 		} // terminate switch
 	}
 	flush_shadows(); // Light batching ends here
-
-	// Rain blocker:
-	if (vis.scene->weather.rain_amount > 0)
-	{
-		SHCAM shcam;
-		CreateDirLightShadowCams(vis.scene->rain_blocker_dummy_light, *vis.camera, &shcam, 1, vis.rain_blocker_shadow_rect);
-
-		renderQueue.init();
-		for (size_t i = 0; i < vis.scene->aabb_objects.size(); ++i)
-		{
-			const AABB& aabb = vis.scene->aabb_objects[i];
-			if (aabb.layerMask & vis.layerMask)
-			{
-				const ObjectComponent& object = vis.scene->objects[i];
-				if (object.IsRenderable() && shcam.frustum.CheckBoxFast(aabb))
-				{
-					renderQueue.add(object.mesh_index, uint32_t(i), 0, object.sort_bits);
-				}
-			}
-		}
-
-		if (!renderQueue.empty())
-		{
-			device->EventBegin("Rain Blocker", cmd);
-			const uint cascade = 0;
-			XMStoreFloat4x4(&cb.cameras[cascade].view_projection, shcam.view_projection);
-			for (int i = 0; i < arraysize(cb.cameras[cascade].frustum.planes); ++i)
-			{
-				cb.cameras[cascade].frustum.planes[i] = shcam.frustum.planes[i];
-			}
-
-			Viewport vp;
-			vp.top_left_x = float(vis.rain_blocker_shadow_rect.x + cascade * vis.rain_blocker_shadow_rect.w);
-			vp.top_left_y = float(vis.rain_blocker_shadow_rect.y);
-			vp.width = float(vis.rain_blocker_shadow_rect.w);
-			vp.height = float(vis.rain_blocker_shadow_rect.h);
-
-			device->BindDynamicConstantBuffer(cb, CBSLOT_RENDERER_CAMERA, cmd);
-			device->BindViewports(1, &vp, cmd);
-
-			wi::graphics::Rect scissor;
-			scissor.from_viewport(vp);
-			device->BindScissorRects(1, &scissor, cmd);
-
-			renderQueue.sort_opaque();
-			RenderMeshes(vis, renderQueue, RENDERPASS_RAINBLOCKER, FILTER_OBJECT_ALL, cmd);
-			device->EventEnd(cmd);
-		}
-	}
 
 	device->RenderPassEnd(cmd);
 

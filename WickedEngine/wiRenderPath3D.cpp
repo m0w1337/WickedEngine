@@ -112,7 +112,6 @@ namespace wi
 		dst.visibleLights = src.visibleLights;
 		dst.visibleColliders = src.visibleColliders;
 		dst.shadow_packer = src.shadow_packer;
-		dst.rain_blocker_shadow_rect = src.rain_blocker_shadow_rect;
 		dst.visibleLightShadowRects = src.visibleLightShadowRects;
 		dst.object_counter.store(src.object_counter.load());
 		dst.light_counter.store(src.light_counter.load());

@@ -54,6 +54,7 @@ namespace wi
 		};
 		StreamingSubresourceData streaming_data[16] = {};
 		uint32_t mip_count = 0; // mip count of full resource
+		uint32_t width = 0, height = 0; // size of full resource
 		float min_lod_clamp_absolute = 0; // relative to mip_count of full resource
 	};
 	//static constexpr size_t streaming_texture_min_size = 4096; // 4KB is the minimum texture memory alignment
@@ -567,6 +568,8 @@ namespace wi
 						{
 							// Remember full mipcount for streaming:
 							resource->streaming_texture.mip_count = desc.mip_levels;
+							resource->streaming_texture.width = desc.width;
+							resource->streaming_texture.height = desc.height;
 							// For streaming, remember relative memory offsets for mip levels:
 							for (uint32_t slice = 0; slice < desc.array_size; ++slice)
 							{
@@ -1354,8 +1357,9 @@ namespace wi
 						if (mip_offset == 0)
 							continue; // There aren't any more mip levels, cancel
 						// Mip level streaming IN:
-						desc.width <<= 1;
-						desc.height <<= 1;
+						//	(from the full size: doubling misses the size of the mip level when it was rounded down before)
+						desc.width = std::max(1u, resource->streaming_texture.width >> (mip_offset - 1));
+						desc.height = std::max(1u, resource->streaming_texture.height >> (mip_offset - 1));
 						if (requested_resolution < std::min(desc.width, desc.height))
 							continue; // Increased resolution would be too much, cancel
 						desc.mip_levels++;
