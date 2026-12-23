@@ -906,6 +906,15 @@ bool LoadShader(
 		input.minshadermodel = minshadermodel;
 		input.defines = permutation_defines;
 
+		// The ore veins call the same noise about 100 times, DXC copies it into every call. Its optimizer passes for SPIR-V
+		//	then took minutes for each of the two shaders, and all pipelines of the objects wait for them. Without the passes
+		//	it is a sixth of the time, and the GPU isn't slower (the driver optimizes them itself).
+		const auto has_define = [&](const char* name) { return std::find(permutation_defines.begin(), permutation_defines.end(), name) != permutation_defines.end(); };
+		if (input.format == ShaderFormat::SPIRV && has_define("ORE_OVERLAY") && !has_define("TRANSPARENT"))
+		{
+			input.flags |= wi::shadercompiler::Flags::DISABLE_OPTIMIZATION;
+		}
+
 		std::string sourcedir = SHADERSOURCEPATH;
 		wi::helper::MakePathAbsolute(sourcedir);
 		input.include_directories.push_back(sourcedir);
