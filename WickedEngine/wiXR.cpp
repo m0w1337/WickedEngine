@@ -57,6 +57,8 @@ namespace wi::xr
 			const char* menu[2] = {}; // left, right
 			const char* trigger_touch = nullptr;
 			const char* thumb_touch[2][5] = {}; // capacitive thumb surfaces per hand
+			const char* trackpad = nullptr; // beside a thumbstick
+			const char* trackpad_touch = nullptr;
 		};
 		// New controller types can be supported by extending this table:
 		const InteractionProfile interaction_profiles[] = {
@@ -84,7 +86,8 @@ namespace wi::xr
 				{
 					{ "input/thumbstick/touch", "input/trackpad/touch", "input/a/touch", "input/b/touch", nullptr },
 					{ "input/thumbstick/touch", "input/trackpad/touch", "input/a/touch", "input/b/touch", nullptr }
-				}
+				},
+				"input/trackpad", "input/trackpad/touch"
 			},
 			{
 				"/interaction_profiles/htc/vive_controller",
@@ -167,6 +170,8 @@ namespace wi::xr
 			XrAction action_menu = XR_NULL_HANDLE;
 			XrAction action_trigger_touch = XR_NULL_HANDLE;
 			XrAction action_thumb_touch = XR_NULL_HANDLE;
+			XrAction action_trackpad = XR_NULL_HANDLE;
+			XrAction action_trackpad_touch = XR_NULL_HANDLE;
 			XrAction action_haptic = XR_NULL_HANDLE;
 			XrSpace space_grip[size_t(Hand::Count)] = {};
 			XrSpace space_aim[size_t(Hand::Count)] = {};
@@ -284,6 +289,8 @@ namespace wi::xr
 			state.action_menu = CreateAction(XR_ACTION_TYPE_BOOLEAN_INPUT, "button_menu", "Menu Button");
 			state.action_trigger_touch = CreateAction(XR_ACTION_TYPE_BOOLEAN_INPUT, "trigger_touch", "Trigger Touch");
 			state.action_thumb_touch = CreateAction(XR_ACTION_TYPE_BOOLEAN_INPUT, "thumb_touch", "Thumb Touch");
+			state.action_trackpad = CreateAction(XR_ACTION_TYPE_VECTOR2F_INPUT, "trackpad", "Trackpad");
+			state.action_trackpad_touch = CreateAction(XR_ACTION_TYPE_BOOLEAN_INPUT, "trackpad_touch", "Trackpad Touch");
 			state.action_haptic = CreateAction(XR_ACTION_TYPE_VIBRATION_OUTPUT, "haptic", "Haptic");
 
 			// Suggest bindings for every known interaction profile, the runtime will select the one that matches the hardware:
@@ -310,6 +317,8 @@ namespace wi::xr
 					bind(state.action_trigger_touch, hand, profile.trigger_touch);
 					for (const char* thumb_path : profile.thumb_touch[hand])
 						bind(state.action_thumb_touch, hand, thumb_path);
+					bind(state.action_trackpad, hand, profile.trackpad);
+					bind(state.action_trackpad_touch, hand, profile.trackpad_touch);
 				}
 				XrInteractionProfileSuggestedBinding suggested = { XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING };
 				suggested.interactionProfile = StringToPath(profile.path);
@@ -400,6 +409,8 @@ namespace wi::xr
 				controller.button_menu = GetActionBool(state.action_menu, hand);
 				controller.trigger_touch = GetActionBool(state.action_trigger_touch, hand);
 				controller.thumb_touch = GetActionBool(state.action_thumb_touch, hand);
+				controller.trackpad = GetActionVector2(state.action_trackpad, hand);
+				controller.trackpad_touch = GetActionBool(state.action_trackpad_touch, hand);
 			}
 		}
 

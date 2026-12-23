@@ -60,6 +60,8 @@ namespace wi::xr
 		float trigger = 0;
 		float squeeze = 0;
 		XMFLOAT2 thumbstick = XMFLOAT2(0, 0);
+		XMFLOAT2 trackpad = XMFLOAT2(0, 0); // where the thumb is on the touch pad beside the thumbstick (Valve Index)
+		bool trackpad_touch = false;
 		bool thumbstick_click = false;
 		bool button_primary = false; // A or X
 		bool button_secondary = false; // B or Y

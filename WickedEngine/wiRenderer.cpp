@@ -1,4 +1,5 @@
 #include "wiRenderer.h"
+#include "wiXR.h"
 #include "wiHairParticle.h"
 #include "wiEmittedParticle.h"
 #include "wiSprite.h"
@@ -431,6 +432,10 @@ inline void SetObjectPSO(ObjectRenderingVariant variant, const PipelineState& ps
 }
 wi::jobsystem::context mesh_shader_ctx;
 wi::jobsystem::context object_pso_job_ctx;
+// The parts of the object pipelines in the order in which they are needed, see LoadShaders()
+static wi::vector<std::function<void()>> object_pso_parts;
+static std::atomic<uint32_t> object_pso_next_part{ 0 };
+static std::atomic<int> object_pso_first_pending{ 0 }; // of those that a frame can't do without
 PipelineState PSO_object_wire;
 PipelineState PSO_object_wire_tessellation;
 PipelineState PSO_object_wire_mesh_shader;
@@ -963,6 +968,15 @@ bool LoadShader(
 	return false;
 }
 
+
+static bool STEREO_PIPELINES = false;
+void SetStereoPipelinesEnabled(bool value) { STEREO_PIPELINES = value; }
+static uint32_t FIRST_PIPELINES_SAMPLE_COUNT = 1, FIRST_PIPELINES_SAMPLE_COUNT_STEREO = 1;
+void SetFirstPipelinesSampleCount(uint32_t value, uint32_t value_stereo)
+{
+	FIRST_PIPELINES_SAMPLE_COUNT = value;
+	FIRST_PIPELINES_SAMPLE_COUNT_STEREO = value_stereo;
+}
 
 void LoadShaders()
 {
@@ -2024,15 +2038,29 @@ void LoadShaders()
 	//	We compile PipelineStates on backround threads, but we will add them to be useable by GetObjectPSO on the main thread (wi::eventhandler::EVENT_THREAD_SAFE_POINT)
 	//	The RenderMeshes that uses these pipeline states will be checking the PipelineState.IsValid() and skip draws if the pipeline is not yet valid
 	wi::jobsystem::Wait(object_pso_job_ctx);
+	object_pso_parts.clear();
+	object_pso_next_part.store(0);
+	object_pso_first_pending.store(0);
 	object_pso_job_ctx.priority = wi::jobsystem::Priority::Low;
+	// In a headset both eyes are drawn in one stereo render pass, which needs pipelines of its own:
+	const bool stereo_pipelines = (STEREO_PIPELINES || wi::xr::IsInitialized()) && device->CheckCapability(GraphicsDeviceCapability::STEREO_RENDERPASS);
+	// The driver can need a minute for all of them, so they are created in the order in which they are needed: the opaque ones first,
+	//	then the transparent ones, both with the sample count that is drawn with, and the other sample counts last
+	enum { STEP_OPAQUE, STEP_TRANSPARENT, STEP_OTHER_SAMPLE_COUNTS, STEP_COUNT };
+	const uint32_t first_sample_count = stereo_pipelines ? FIRST_PIPELINES_SAMPLE_COUNT_STEREO : FIRST_PIPELINES_SAMPLE_COUNT;
+	for (uint32_t step = 0; step < STEP_COUNT; ++step)
 	for (uint32_t renderPass = 0; renderPass < RENDERPASS_COUNT; ++renderPass)
 	{
+		if (step == STEP_OTHER_SAMPLE_COUNTS && renderPass > RENDERPASS_PREPASS_DEPTHONLY)
+			continue; // (their sample counts are fixed)
 		const uint32_t materialtype_differentiation = renderPass == RENDERPASS_MAIN ? MaterialComponent::SHADERTYPE_COUNT : 1; // only RENDERPASS_MAIN needs to handle different material shader types
 		for (uint32_t shaderType = 0; shaderType < materialtype_differentiation; ++shaderType)
 		{
 			for (uint32_t mesh_shader = 0; mesh_shader <= (device->CheckCapability(GraphicsDeviceCapability::MESH_SHADER) ? 1u : 0u); ++mesh_shader)
 			{
-				wi::jobsystem::Execute(object_pso_job_ctx, [=](wi::jobsystem::JobArgs args) {
+				if (step == STEP_OPAQUE)
+					object_pso_first_pending.fetch_add(1);
+				object_pso_parts.push_back([=]() {
 					for (uint32_t blendMode = 0; blendMode < BLENDMODE_COUNT; ++blendMode)
 					{
 						for (uint32_t cullMode = 0; cullMode <= 3; ++cullMode)
@@ -2044,6 +2072,8 @@ void LoadShaders()
 								for (uint32_t alphatest = 0; alphatest <= 1; ++alphatest)
 								{
 									const bool transparency = blendMode != BLENDMODE_OPAQUE;
+									if ((step == STEP_OPAQUE && transparency) || (step == STEP_TRANSPARENT && !transparency))
+										continue;
 									if ((renderPass == RENDERPASS_PREPASS || renderPass == RENDERPASS_PREPASS_DEPTHONLY) && transparency)
 										continue;
 
@@ -2230,9 +2260,12 @@ void LoadShaders()
 											renderpass_info.rt_formats[0] = renderPass == RENDERPASS_MAIN ? format_rendertarget_main : format_idbuffer;
 										}
 										renderpass_info.ds_format = format_depthbuffer_main;
+										renderpass_info.stereo = stereo_pipelines;
 										constexpr uint32_t msaa_support[] = { 1,2,4,8 };
 										for (uint32_t msaa : msaa_support)
 										{
+											if ((step == STEP_OTHER_SAMPLE_COUNTS) == (msaa == 1 || msaa == first_sample_count))
+												continue;
 											variant.bits.sample_count = msaa;
 											renderpass_info.sample_count = msaa;
 											PipelineState pso;
@@ -2312,7 +2345,24 @@ void LoadShaders()
 			}
 		}
 	}
-
+	// Not on all threads of the background: the driver can be busy for a minute, and the application loads its world there meanwhile
+	const uint32_t first_count = (uint32_t)object_pso_first_pending.load();
+	const uint32_t thread_count = wi::jobsystem::GetThreadCount(wi::jobsystem::Priority::Low);
+	const uint32_t runner_count = std::max(1u, thread_count - thread_count / 3);
+	for (uint32_t i = 0; i < runner_count; ++i)
+	{
+		wi::jobsystem::Execute(object_pso_job_ctx, [first_count](wi::jobsystem::JobArgs args) {
+			while (!wi::jobsystem::IsShuttingDown())
+			{
+				const uint32_t part = object_pso_next_part.fetch_add(1);
+				if (part >= (uint32_t)object_pso_parts.size())
+					return;
+				object_pso_parts[part]();
+				if (part < first_count)
+					object_pso_first_pending.fetch_sub(1);
+			}
+		});
+	}
 }
 int IsPipelineCreationActive()
 {
@@ -2322,6 +2372,10 @@ int IsPipelineCreationActive()
 	ret += mesh_shader_ctx.counter.load();
 	ret += object_pso_job_ctx.counter.load();
 	return ret;
+}
+int IsFirstPipelineCreationActive()
+{
+	return object_pso_first_pending.load();
 }
 void LoadBuffers()
 {

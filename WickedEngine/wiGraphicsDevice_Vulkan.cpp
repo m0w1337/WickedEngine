@@ -1,7 +1,7 @@
 #include "wiGraphicsDevice_Vulkan.h"
 
-// pipeline state cache can be enabled here for Vulkan, but now it seems slower than not using it, so it's disabled by default:
-//#define VULKAN_PIPELINE_CACHE_ENABLED
+// The pipelines of VoxelSandbox take the driver 20 seconds and more at every start without it, with it there is nothing to wait for:
+#define VULKAN_PIPELINE_CACHE_ENABLED
 
 #ifdef WICKEDENGINE_BUILD_VULKAN
 #include "wiVersion.h"
@@ -30,6 +30,7 @@
 
 #include <string>
 #include <cstring>
+#include <filesystem>
 #include <iostream>
 #include <algorithm>
 
@@ -1045,6 +1046,7 @@ namespace vulkan_internal
 	{
 		wi::allocator::shared_ptr<GraphicsDevice_Vulkan::AllocationHandler> allocationhandler;
 		VkPipeline pipeline = VK_NULL_HANDLE;
+		bool stereo = false; // the static pipeline was created for a stereo render pass
 		GraphicsDevice_Vulkan::PSOLayout layout;
 
 		~PipelineState_Vulkan()
@@ -2164,8 +2166,15 @@ using namespace vulkan_internal;
 			if (pipeline == VK_NULL_HANDLE)
 			{
 				PipelineState just_in_time_pso;
+				wi::Timer timer;
 				bool success = CreatePipelineState(&pso->desc, &just_in_time_pso, &commandlist.renderpass_info);
 				assert(success);
+				// The frame waits for this, so what takes long should have been created before:
+				if (const double elapsed = timer.elapsed(); elapsed > 10)
+				{
+					wilog("A graphics pipeline was created while drawing (%d ms, %s, %d render targets, %d samples)", (int)std::round(elapsed),
+						commandlist.renderpass_info.stereo ? "stereo" : "mono", (int)commandlist.renderpass_info.rt_count, (int)commandlist.renderpass_info.sample_count);
+				}
 
 				commandlist.pipelines_worker.push_back(std::make_pair(pipeline_hash, just_in_time_pso));
 
@@ -3601,6 +3610,12 @@ using namespace vulkan_internal;
 					badCache = true;
 				}
 
+				// Pipelines of shaders that have changed since are never removed from it, so it begins anew when it has grown large
+				if (pipelineData.size() > 256 * 1024 * 1024)
+				{
+					badCache = true;
+				}
+
 				if (badCache)
 				{
 					// Don't submit initial cache data if any version info is incorrect
@@ -3614,6 +3629,7 @@ using namespace vulkan_internal;
 
 			// Create Vulkan pipeline cache
 			vulkan_check(vkCreatePipelineCache(device, &createInfo, nullptr, &pipelineCache));
+			pipelineCache_saved_size = pipelineData.size();
 		}
 #endif
 
@@ -3682,16 +3698,8 @@ using namespace vulkan_internal;
 
 		if (pipelineCache != VK_NULL_HANDLE)
 		{
-			// Get size of pipeline cache
-			size_t size{};
-			vulkan_check(vkGetPipelineCacheData(device, pipelineCache, &size, nullptr));
-
-			// Get data of pipeline cache
-			wi::vector<uint8_t> data(size);
-			vulkan_check(vkGetPipelineCacheData(device, pipelineCache, &size, data.data()));
-
-			// Write pipeline cache data to a file in binary format
-			wi::helper::FileWrite(get_shader_cache_path(), data.data(), size);
+			wi::jobsystem::Wait(pipelineCache_ctx);
+			WritePipelineCache();
 
 			// Destroy Vulkan pipeline cache
 			vkDestroyPipelineCache(device, pipelineCache, nullptr);
@@ -5497,6 +5505,7 @@ using namespace vulkan_internal;
 			VkPipelineRenderingCreateInfo renderingInfo = {};
 			renderingInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
 			renderingInfo.viewMask = renderpass_info->stereo ? 0b11 : 0;
+			internal_state->stereo = renderpass_info->stereo;
 			renderingInfo.colorAttachmentCount = renderpass_info->rt_count;
 			VkFormat formats[8] = {};
 			for (uint32_t i = 0; i < renderpass_info->rt_count; ++i)
@@ -7150,6 +7159,31 @@ using namespace vulkan_internal;
 			lockers[i]->unlock();
 		}
 	}
+	void GraphicsDevice_Vulkan::WritePipelineCache()
+	{
+		size_t size{};
+		if (vkGetPipelineCacheData(device, pipelineCache, &size, nullptr) != VK_SUCCESS || size == pipelineCache_saved_size)
+			return;
+		wi::vector<uint8_t> data(size);
+		if (vkGetPipelineCacheData(device, pipelineCache, &size, data.data()) != VK_SUCCESS)
+			return; // (it has grown meanwhile)
+		// Written beside the old one and then put in its place, a game that ends meanwhile leaves no half of it:
+		const std::string path = get_shader_cache_path(), part = path + ".part";
+		std::error_code error;
+		if (wi::helper::FileWrite(part, data.data(), size))
+		{
+			std::filesystem::rename(std::filesystem::u8path(part), std::filesystem::u8path(path), error);
+			if (!error)
+				pipelineCache_saved_size = size;
+		}
+	}
+	void GraphicsDevice_Vulkan::SavePipelineStateCache()
+	{
+		if (pipelineCache == VK_NULL_HANDLE || wi::jobsystem::IsBusy(pipelineCache_ctx))
+			return;
+		pipelineCache_ctx.priority = wi::jobsystem::Priority::Low;
+		wi::jobsystem::Execute(pipelineCache_ctx, [this](wi::jobsystem::JobArgs args) { WritePipelineCache(); });
+	}
 	void GraphicsDevice_Vulkan::ClearPipelineStateCache()
 	{
 		layout_locker.lock();
@@ -7165,6 +7199,7 @@ using namespace vulkan_internal;
 
 		if (pipelineCache != VK_NULL_HANDLE)
 		{
+			wi::jobsystem::Wait(pipelineCache_ctx);
 			vkDestroyPipelineCache(device, pipelineCache, nullptr);
 			pipelineCache = VK_NULL_HANDLE;
 
@@ -8136,8 +8171,8 @@ using namespace vulkan_internal;
 			commandlist.binder.dirty |= DescriptorBinder::DIRTY_DESCRIPTOR;
 		}
 
-		// Note: a static pso was not created for stereo render pass, in that case a matching pipeline is created like for a dynamic pso
-		if (internal_state->pipeline != VK_NULL_HANDLE && !commandlist.renderpass_info.stereo)
+		// Note: if a static pso was created for the other kind of render pass (stereo or not), a matching pipeline is created like for a dynamic pso
+		if (internal_state->pipeline != VK_NULL_HANDLE && internal_state->stereo == commandlist.renderpass_info.stereo)
 		{
 			if (commandlist.active_pso != pso || commandlist.prev_pipeline_hash.pso != nullptr)
 			{

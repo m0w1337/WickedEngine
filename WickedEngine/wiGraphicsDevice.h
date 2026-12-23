@@ -138,6 +138,8 @@ namespace wi::graphics
 
 		// The current PipelineState cache will be cleared. It is useful to clear this when reloading shaders, to avoid accumulating unused pipeline states
 		virtual void ClearPipelineStateCache() = 0;
+		// Writes the compiled pipelines to the disk in the background if there are new ones, for the next start (it is also done at the end)
+		virtual void SavePipelineStateCache() {}
 
 		// Returns the number of active pipelines. Active pipelines are the pipelines that were compiled internally for a set of render target formats
 		//	One PipelineState object can be compiled internally for multiple render target or depth-stencil formats, or sample counts

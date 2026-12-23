@@ -13,6 +13,7 @@
 #include "wiSpinLock.h"
 #include "wiBacklog.h"
 #include "wiHelper.h"
+#include "wiJobSystem.h"
 
 #ifdef _WIN32
 #define VK_USE_PLATFORM_WIN32_KHR
@@ -553,6 +554,9 @@ namespace wi::graphics
 		}
 
 		VkPipelineCache pipelineCache = VK_NULL_HANDLE;
+		size_t pipelineCache_saved_size = 0; // what is on the disk
+		wi::jobsystem::context pipelineCache_ctx;
+		void WritePipelineCache();
 		wi::unordered_map<PipelineHash, PipelineState> pipelines_global;
 
 		void pso_validate(CommandList cmd);
@@ -600,6 +604,7 @@ namespace wi::graphics
 
 		void WaitForGPU() const override;
 		void ClearPipelineStateCache() override;
+		void SavePipelineStateCache() override;
 		size_t GetActivePipelineCount() const override { return pipelines_global.size(); }
 
 		ShaderFormat GetShaderFormat() const override { return ShaderFormat::SPIRV; }

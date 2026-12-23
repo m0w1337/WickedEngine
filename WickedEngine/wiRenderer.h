@@ -89,6 +89,10 @@ namespace wi::renderer
 
 	// Initializes the renderer
 	void Initialize();
+	// The pipelines of the objects are created for stereo render passes instead of ordinary ones (always with a headset). Call it before Initialize()
+	void SetStereoPipelinesEnabled(bool value);
+	// The pipelines of the objects with this sample count (and without MSAA) are created first. Call it before Initialize()
+	void SetFirstPipelinesSampleCount(uint32_t value, uint32_t value_stereo);
 
 	// Clears the scene and the associated renderer resources
 	void ClearWorld(wi::scene::Scene& scene);
@@ -120,6 +124,8 @@ namespace wi::renderer
 
 	// Whether background pipeline compilations are active (returns number of active jobs)
 	int IsPipelineCreationActive();
+	// The same for those that a frame can't do without (opaque, with the sample count that is drawn with)
+	int IsFirstPipelineCreationActive();
 
 	struct Visibility
 	{
