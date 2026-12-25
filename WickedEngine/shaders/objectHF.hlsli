@@ -2096,12 +2096,18 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 		// The tint of the vertices belongs to one of the two when the other has none:
 		const half4 own_color = material.GetBaseColor();
 		const half3 tint = (input.fringe & (covered ? SurfaceFringe::TINT_OWN : SurfaceFringe::TINT_OTHER)) ? 1 : input.color.rgb / max(own_color.rgb, 0.001h);
+		const float4 own_uvsets_dx = ddx_coarse(uvsets);
+		const float4 own_uvsets_dy = ddy_coarse(uvsets);
 		[branch]
 		if (covered)
 		{
 			const uint index = bindless_buffers_uint[descriptor_index(material.userdata.x)][input.fringe >> 16u];
 			ShaderMaterial other = load_material(index);
 			uvsets.xy = (uvsets.xy - material.texMulAdd.zw) / material.texMulAdd.xy * other.texMulAdd.xy + other.texMulAdd.zw;
+			// (its textures get sharp only where someone asks for them, it may be drawn nowhere else)
+#ifdef TILEDFORWARD
+			write_mipmap_feedback(index, own_uvsets_dx, own_uvsets_dy);
+#endif // TILEDFORWARD
 			// (the rounding of the edges is that of the mesh)
 			static const uint EDGE_BITS = SHADERMATERIAL_OPTION_BIT_EDGE_BEVEL | SHADERMATERIAL_OPTION_BIT_PARALLAX_EDGE_FADE;
 			other.options_stencilref = (other.options_stencilref & ~EDGE_BITS) | (material.options_stencilref & EDGE_BITS);
