@@ -177,6 +177,9 @@ namespace wi::scene
 			//	so a material sets PBR or PBR_PARALLAXOCCLUSIONMAPPING and the flag, not these:
 			SHADERTYPE_PBR_ORE,
 			SHADERTYPE_PBR_ORE_PARALLAXOCCLUSIONMAPPING,
+			// The same for the ragged borders between surfaces, chosen by the mark in the user data (IsSurfaceFringe()):
+			SHADERTYPE_PBR_FRINGE,
+			SHADERTYPE_PBR_FRINGE_PARALLAXOCCLUSIONMAPPING,
 			SHADERTYPE_COUNT
 		} shaderType = SHADERTYPE_PBR;
 		static_assert(SHADERTYPE_COUNT == SHADERTYPE_BIN_COUNT, "These values must match!");
@@ -196,6 +199,8 @@ namespace wi::scene
 			{"INTERIORMAPPING"}, //SHADERTYPE_INTERIORMAPPING
 			{"ORE_OVERLAY"}, //SHADERTYPE_PBR_ORE
 			{"PARALLAXOCCLUSIONMAPPING", "ORE_OVERLAY"}, //SHADERTYPE_PBR_ORE_PARALLAXOCCLUSIONMAPPING
+			{"SURFACE_FRINGE"}, //SHADERTYPE_PBR_FRINGE
+			{"PARALLAXOCCLUSIONMAPPING", "SURFACE_FRINGE"}, //SHADERTYPE_PBR_FRINGE_PARALLAXOCCLUSIONMAPPING
 		};
 		static_assert(SHADERTYPE_COUNT == arraysize(shaderTypeDefines), "These values must match!");
 
@@ -339,6 +344,8 @@ namespace wi::scene
 		constexpr bool IsVertexFlow() const { return _flags & VERTEX_FLOW; }
 		constexpr void SetOreOverlay(bool value = true) { SetDirty(); set_flag(_flags, ORE_OVERLAY, value); }
 		constexpr bool IsOreOverlay() const { return _flags & ORE_OVERLAY; }
+		// Faces of this material can show another one at their borders, see SURFACE_FRINGE_MARK
+		constexpr bool IsSurfaceFringe() const { return userdata.y == SURFACE_FRINGE_MARK && !IsOreOverlay(); }
 		// The shader type the material is drawn with: an ore overlay on PBR gets the ore variant of that shader, every other
 		//	material its own shaderType. Only these variants carry the ore code, so the common object shaders stay small:
 		constexpr SHADERTYPE GetRenderShaderType() const
@@ -349,6 +356,13 @@ namespace wi::scene
 					return SHADERTYPE_PBR_ORE;
 				if (shaderType == SHADERTYPE_PBR_PARALLAXOCCLUSIONMAPPING)
 					return SHADERTYPE_PBR_ORE_PARALLAXOCCLUSIONMAPPING;
+			}
+			else if (IsSurfaceFringe())
+			{
+				if (shaderType == SHADERTYPE_PBR)
+					return SHADERTYPE_PBR_FRINGE;
+				if (shaderType == SHADERTYPE_PBR_PARALLAXOCCLUSIONMAPPING)
+					return SHADERTYPE_PBR_FRINGE_PARALLAXOCCLUSIONMAPPING;
 			}
 			return shaderType;
 		}

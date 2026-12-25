@@ -293,6 +293,7 @@ struct VertexSurface
 	half wet;
 	half block_light;
 	half ore_edge;
+	uint fringe; // see SurfaceFringe
 
 	inline void create(in ShaderMaterial material, in VertexInput input)
 	{
@@ -300,6 +301,17 @@ struct VertexSurface
 		float4 pos_wind = input.GetPositionWind();
 		position = float4(pos_wind.xyz, 1);
 		ore_edge = half(pos_wind.w);
+		fringe = 0;
+#ifdef OBJECTSHADER_USE_COMMON
+		[branch]
+		if (material.userdata.y == SURFACE_FRINGE_MARK && !material.IsOreOverlay() && inst.vb_ao >= 0)
+		{
+			// (a buffer without the marks gives 0 for z)
+			const float2 marks = bindless_buffers_float4[NonUniformResourceIndex(descriptor_index(inst.vb_ao))][input.GetVertexID()].zw;
+			const uint low = (uint)round(marks.x * 65535.0);
+			fringe = low == 0 ? 0 : (low | ((uint)round(marks.y * 65535.0) << 16u));
+		}
+#endif // OBJECTSHADER_USE_COMMON
 		color = half4(material.GetBaseColor() * inst.GetColor());
 
 		block_light = 0;
@@ -449,6 +461,11 @@ struct PixelInput
 	float3 nor : NORMAL;
 #endif // OBJECTSHADER_USE_NORMAL
 
+// (the last one that a pixel shader reads, so that the pixel shaders without it can leave it out)
+#if defined(OBJECTSHADER_USE_COMMON) && (!defined(OBJECTSHADER_COMPILE_PS) || defined(SURFACE_FRINGE))
+	nointerpolation uint fringe : FRINGE; // see SurfaceFringe
+#endif // OBJECTSHADER_USE_COMMON && (!OBJECTSHADER_COMPILE_PS || SURFACE_FRINGE)
+
 // Reminder: SV_ClipDistance0 is not required in pixel shader, so it can be stripped out even though it is still used by rasterizer
 #ifndef OBJECTSHADER_COMPILE_PS
 #ifdef OBJECTSHADER_USE_CLIPPLANE
@@ -560,6 +577,9 @@ PixelInput vertex_to_pixel_export(VertexInput input)
 #ifdef OBJECTSHADER_USE_COMMON
 	Out.atl = surface.atlas;
 	Out.ao_wet = half4(surface.ao, surface.wet, surface.block_light, surface.ore_edge);
+#if !defined(OBJECTSHADER_COMPILE_PS) || defined(SURFACE_FRINGE)
+	Out.fringe = surface.fringe;
+#endif // !OBJECTSHADER_COMPILE_PS || SURFACE_FRINGE
 #endif // OBJECTSHADER_USE_COMMON
 
 #ifdef OBJECTSHADER_USE_TANGENT
@@ -1007,6 +1027,53 @@ inline float OreNoise3D(float3 p, float period)
 	const float x11 = lerp(c011, c111, u.x);
 	return lerp(lerp(x00, x10, u.y), lerp(x01, x11, u.y), u.z);
 }
+
+// VoxelSandbox: the ragged borders between the grounds and between the rocks (sim/vsSurfaceFringe.h of the game, which writes
+//	the bits: FringeBits). Where two blocks meet in one plane, the material of the one reaches over the other in small
+//	voxels. Every pixel takes one of the two materials, none reads both.
+struct SurfaceFringe
+{
+	static const uint TINT_OTHER = 1u << 10u;
+	static const uint TINT_OWN = 1u << 11u;
+	static const uint VALID = 1u << 12u;
+
+	// Whether the other surface covers this pixel. The border runs in steps along a grid of small voxels, all pixels of one
+	//	get the same answer. axis: of the face, 0 to 2
+	static bool IsCovered(uint code, float3 pattern_P, uint axis, float dist, float end)
+	{
+		static const float CELLS = 8.0; // voxels per block and side, 6.25 cm
+		// The place in the block, from 0 to 1 along the two axes after the one of the face. At the sides of the block (it
+		//	overlaps the next ones by a millimeter) the odd bits tell which block is meant:
+		const float2 blocks = (axis == 0 ? pattern_P.yz : axis == 1 ? pattern_P.zx : pattern_P.xy) * 2.0;
+		const float2 odd = float2((code >> 8u) & 1u, (code >> 9u) & 1u);
+		const float2 place = blocks - (2.0 * floor((blocks - odd + 0.5) * 0.5) + odd);
+		const float2 low = (min(floor(saturate(place) * CELLS), CELLS - 1.0) + 0.5) / CELLS;
+		const float2 high = 1.0 - low;
+		float d = 1.0;
+		if (code & 1u) d = min(d, low.x);
+		if (code & 2u) d = min(d, high.x);
+		if (code & 4u) d = min(d, low.y);
+		if (code & 8u) d = min(d, high.y);
+		if (code & 16u) d = min(d, length(low));
+		if (code & 32u) d = min(d, length(float2(high.x, low.y)));
+		if (code & 64u) d = min(d, length(float2(low.x, high.y)));
+		if (code & 128u) d = min(d, length(high));
+		// How far it can reach, in blocks of half a meter. Towards the end the border gets straight:
+		static const float REACH = 0.46;
+		const float reach = REACH * saturate((end - dist) / (0.35 * end));
+		[branch]
+		if (d >= reach)
+			return false;
+		// Tongues of about 30 cm, with single voxels missing or added at their rims. The noise is that of the middle of the
+		//	voxel, along the axis of the face that of the plane between the blocks (the chamfer leaves it a little):
+		const float2 cell = (floor(blocks * CELLS) + 0.5) / CELLS;
+		const float plane = round(pattern_P[axis] * 2.0);
+		const float3 P = 0.5 * (axis == 0 ? float3(plane, cell) : axis == 1 ? float3(cell.y, plane, cell.x) : float3(cell, plane));
+		const float tongues = OreNoise3D(P * 3.25 + float3(7.3, 1.9, 4.6), 13312);
+		const float crumbs = OreNoise3D(P * 12.0 + float3(2.1, 8.4, 5.7), 49152);
+		return d < reach * saturate(0.5 + 0.95 * tongues + 0.6 * crumbs);
+	}
+};
 
 // World-space variation for tiled block materials, only against the repetition of the tiles. It stays faint: the textures
 //	(mostly photogrammetry scans) carry their own variation and FlattenTiledColor() takes the coarse light and dark areas out
@@ -2015,6 +2082,35 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 #endif // OBJECTSHADER_USE_INSTANCEINDEX
 
 	ShaderMaterial material = GetMaterial();
+
+#if defined(SURFACE_FRINGE) && defined(OBJECTSHADER_USE_COMMON) && defined(OBJECTSHADER_USE_UVSETS) && defined(OBJECTSHADER_USE_NORMAL) && defined(OBJECTSHADER_USE_COLOR)
+	// VoxelSandbox: at a ragged border the pixel takes the material of the block next to it (SurfaceFringe). Only in the
+	//	variants SHADERTYPE_PBR_FRINGE..., it would cost all other surfaces a little too:
+	[branch]
+	if (input.fringe & SurfaceFringe::VALID)
+	{
+		const float3 axes = abs(input.nor);
+		const uint flat_axis = axes.x > axes.y && axes.x > axes.z ? 0u : axes.y > axes.z ? 1u : 2u;
+		const int face_axis = GetFaceAxis(edge_encoded); // (at a chamfer the normal is no longer that of the face)
+		const bool covered = SurfaceFringe::IsCovered(input.fringe, pattern_P, face_axis > 0 ? uint(face_axis - 1) : flat_axis, dist, asfloat(material.userdata.z));
+		// The tint of the vertices belongs to one of the two when the other has none:
+		const half4 own_color = material.GetBaseColor();
+		const half3 tint = (input.fringe & (covered ? SurfaceFringe::TINT_OWN : SurfaceFringe::TINT_OTHER)) ? 1 : input.color.rgb / max(own_color.rgb, 0.001h);
+		[branch]
+		if (covered)
+		{
+			const uint index = bindless_buffers_uint[descriptor_index(material.userdata.x)][input.fringe >> 16u];
+			ShaderMaterial other = load_material(index);
+			uvsets.xy = (uvsets.xy - material.texMulAdd.zw) / material.texMulAdd.xy * other.texMulAdd.xy + other.texMulAdd.zw;
+			// (the rounding of the edges is that of the mesh)
+			static const uint EDGE_BITS = SHADERMATERIAL_OPTION_BIT_EDGE_BEVEL | SHADERMATERIAL_OPTION_BIT_PARALLAX_EDGE_FADE;
+			other.options_stencilref = (other.options_stencilref & ~EDGE_BITS) | (material.options_stencilref & EDGE_BITS);
+			other.edge_bevel = material.edge_bevel;
+			material = other;
+		}
+		input.color.rgb = material.GetBaseColor().rgb * tint;
+	}
+#endif // SURFACE_FRINGE && OBJECTSHADER_USE_COMMON && OBJECTSHADER_USE_UVSETS && OBJECTSHADER_USE_NORMAL && OBJECTSHADER_USE_COLOR
 
 #if defined(TRANSPARENT) && defined(CLEARCOAT) && defined(OBJECTSHADER_USE_UVSETS)
 	const float refraction_thickness = material.IsOreOverlay() ? 0 : f16tof32(material.userdata.w);

@@ -123,6 +123,7 @@ PixelInput main(ConstantOutput input, float3 uvw : SV_DomainLocation, const Outp
 #ifdef OBJECTSHADER_USE_COMMON
 	output.atl = w * patch[0].atl + u * patch[1].atl + v * patch[2].atl;
 	output.ao_wet = w * patch[0].ao_wet + u * patch[1].ao_wet + v * patch[2].ao_wet;
+	output.fringe = patch[0].fringe;
 #endif // OBJECTSHADER_USE_COMMON
 
 #ifdef OBJECTSHADER_USE_NORMAL

@@ -123,6 +123,8 @@ enum SHADERTYPE
 	SHADERTYPE_INTERIORMAPPING,
 	SHADERTYPE_PBR_ORE,
 	SHADERTYPE_PBR_ORE_PARALLAXOCCLUSIONMAPPING,
+	SHADERTYPE_PBR_FRINGE,
+	SHADERTYPE_PBR_FRINGE_PARALLAXOCCLUSIONMAPPING,
 	SHADERTYPE_COUNT
 };
 #endif // __cplusplus
@@ -539,7 +541,12 @@ static_assert(sizeof(ShaderMaterial) == 384);
 inline static const ShaderMaterial shader_material_null = ShaderMaterial::get_null();
 #endif // __cplusplus
 
-static const uint SHADERTYPE_BIN_COUNT = 14;
+static const uint SHADERTYPE_BIN_COUNT = 16;
+
+// VoxelSandbox: marks the user data of a material whose faces can show another one at their borders (ChunkRenderer::
+//	UpdateSurfaceFringe() in the game): .x the buffer with the material of every surface, .y this, .z where it ends (meters).
+//	It is drawn with the shaders SHADERTYPE_PBR_FRINGE...
+static const uint SURFACE_FRINGE_MARK = 0x46524E47u;
 
 struct PrimitiveVisibilityTile
 {
