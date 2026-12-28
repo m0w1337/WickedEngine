@@ -955,6 +955,8 @@ namespace wi::scene
 			shaderscene.weather.focus_place[i] = weather.focusPlace[i];
 			shaderscene.weather.focus_glow[i] = weather.focusGlow[i];
 		}
+		shaderscene.weather.voxel_shadow_box = weather.voxelShadowBox;
+		shaderscene.weather.voxel_shadow_origin = weather.voxelShadowOrigin;
 		shaderscene.weather.stars_visibility = weather.starsVisibility;
 		shaderscene.weather.rain_amount = weather.rain_amount;
 		shaderscene.weather.rain_length = weather.rain_length;

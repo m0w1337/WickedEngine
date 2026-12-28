@@ -1310,6 +1310,7 @@ void LoadShaders()
 	wi::jobsystem::Execute(ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_VIRTUALTEXTURE_TILEALLOCATE], "virtualTextureTileAllocateCS.cso"); });
 	wi::jobsystem::Execute(ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_VIRTUALTEXTURE_RESIDENCYUPDATE], "virtualTextureResidencyUpdateCS.cso"); });
 	wi::jobsystem::Execute(ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_WIND], "windCS.cso"); });
+	wi::jobsystem::Execute(ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_VOXEL_SHADOW_MAP], "voxelShadowMapCS.cso"); });
 	wi::jobsystem::Execute(ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_YUV_TO_RGB], "yuv_to_rgbCS.cso"); });
 	wi::jobsystem::Execute(ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_YUV_TO_RGB_ARRAY], "yuv_to_rgbCS.cso", ShaderModel::SM_6_0, {"ARRAY"}); });
 	wi::jobsystem::Execute(ctx, [](wi::jobsystem::JobArgs args) { LoadShader(ShaderStage::CS, shaders[CSTYPE_WETMAP_UPDATE], "wetmap_updateCS.cso"); });
@@ -4363,6 +4364,121 @@ void UpdateVisibility(Visibility& vis)
 
 	wi::profiler::EndRange(range); // Frustum Culling
 }
+// VoxelSandbox: the maps of the point lights that the blocks hold back (shaders/voxelShadowHF.hlsli). A light keeps its
+//	tile of the atlas, which is drawn again only if the light moved or the blocks changed.
+namespace voxelshadowmaps
+{
+	constexpr uint32_t SLOTS = VOXEL_SHADOW_MAP_TILES * VOXEL_SHADOW_MAP_TILES;
+	constexpr uint32_t BLOCK_CHANGES_PER_FRAME = 4; // so many lights that stand still follow a change of the blocks in a frame
+	struct Slot
+	{
+		const Scene* scene = nullptr;
+		Entity light = INVALID_ENTITY;
+		XMFLOAT3 position = {};
+		float range = 0, unblocked = 0;
+		int revision = -1;
+		uint64_t used = 0; // frame
+	};
+	Slot slots[SLOTS];
+	Texture atlas;
+	wi::vector<VoxelShadowMapPush> pending; // to draw with the next command list
+	std::mutex locker;
+	uint64_t budget_frame = 0;
+	uint32_t budget = 0;
+
+	// The tile of the light, or -1 without one (then every pixel follows its ray)
+	int Request(const Scene& scene, Entity entity, const LightComponent& light)
+	{
+		const int revision = scene.weather.voxelShadowOrigin.w;
+		if (scene.weather.voxelShadowBox.w < 0 || revision < 0)
+			return -1;
+		std::scoped_lock lock(locker);
+		if (!atlas.IsValid())
+		{
+			TextureDesc desc;
+			desc.width = desc.height = VOXEL_SHADOW_MAP_SIZE * VOXEL_SHADOW_MAP_TILES;
+			desc.format = Format::R16G16_UNORM;
+			desc.bind_flags = BindFlag::SHADER_RESOURCE | BindFlag::UNORDERED_ACCESS;
+			if (!device->CreateTexture(&desc, nullptr, &atlas))
+				return -1;
+			device->SetName(&atlas, "voxelshadowmaps::atlas");
+		}
+		const uint64_t frame = device->GetFrameCount();
+		int found = -1, oldest = -1;
+		for (int i = 0; i < int(SLOTS) && found < 0; ++i)
+		{
+			if (slots[i].light == entity && slots[i].scene == &scene)
+				found = i;
+			else if (oldest < 0 || slots[i].used < slots[oldest].used)
+				oldest = i;
+		}
+		const bool fresh = found < 0;
+		if (fresh)
+		{
+			if (slots[oldest].light != INVALID_ENTITY && slots[oldest].used + 4 > frame)
+				return -1; // all are in use
+			found = oldest;
+		}
+		Slot& slot = slots[found];
+		const bool moved = fresh || slot.used + 4 < frame || slot.range != light.GetRange() || slot.unblocked != light.voxel_shadow_unblocked ||
+			slot.position.x != light.position.x || slot.position.y != light.position.y || slot.position.z != light.position.z;
+		slot.used = frame;
+		if (!moved && slot.revision == revision)
+			return found;
+		if (budget_frame != frame)
+		{
+			budget_frame = frame;
+			budget = BLOCK_CHANGES_PER_FRAME;
+		}
+		if (!moved && budget == 0)
+			return found; // (still with the blocks of a few frames ago)
+		if (!moved)
+			budget--;
+		slot.scene = &scene;
+		slot.light = entity;
+		slot.position = light.position;
+		slot.range = light.GetRange();
+		slot.unblocked = light.voxel_shadow_unblocked;
+		slot.revision = revision;
+		VoxelShadowMapPush push = {};
+		push.position = slot.position;
+		push.range = slot.range;
+		push.tile = uint2(uint32_t(found) % VOXEL_SHADOW_MAP_TILES * VOXEL_SHADOW_MAP_SIZE, uint32_t(found) / VOXEL_SHADOW_MAP_TILES * VOXEL_SHADOW_MAP_SIZE);
+		push.unblocked = slot.unblocked;
+		for (VoxelShadowMapPush& other : pending)
+		{
+			if (other.tile.x == push.tile.x && other.tile.y == push.tile.y)
+			{
+				other = push;
+				return found;
+			}
+		}
+		pending.push_back(push);
+		return found;
+	}
+
+	void Draw(CommandList cmd)
+	{
+		std::scoped_lock lock(locker);
+		if (pending.empty() || !atlas.IsValid())
+			return;
+		auto range = wi::profiler::BeginRangeGPU("Voxel Shadow Maps", cmd);
+		device->EventBegin("Voxel Shadow Maps", cmd);
+		device->Barrier(GPUBarrier::Image(&atlas, atlas.desc.layout, ResourceState::UNORDERED_ACCESS), cmd);
+		device->BindComputeShader(&shaders[CSTYPE_VOXEL_SHADOW_MAP], cmd);
+		device->BindUAV(&atlas, 0, cmd);
+		for (const VoxelShadowMapPush& push : pending)
+		{
+			device->PushConstants(&push, sizeof(push), cmd);
+			device->Dispatch(VOXEL_SHADOW_MAP_SIZE / 8, VOXEL_SHADOW_MAP_SIZE / 8, 1, cmd);
+		}
+		device->Barrier(GPUBarrier::Image(&atlas, ResourceState::UNORDERED_ACCESS, atlas.desc.layout), cmd);
+		pending.clear();
+		device->EventEnd(cmd);
+		wi::profiler::EndRange(range);
+	}
+}
+
 void UpdatePerFrameData(
 	Scene& scene,
 	const Visibility& vis,
@@ -5151,6 +5267,21 @@ void UpdatePerFrameData(
 				shaderentity.SetFlags(ENTITY_FLAG_LIGHT_SOFT_FALLOFF);
 				shaderentity.SetConeAngleCos(light.soft_distance); // (a point light has no cone)
 			}
+			if (light.IsVoxelShadow())
+			{
+				shaderentity.SetFlags(ENTITY_FLAG_LIGHT_VOXEL_SHADOW);
+				if (!light.IsCastingShadow()) // (the place of the shadow map in the atlas is free)
+				{
+					const int slot = light.intensity > 0 ? voxelshadowmaps::Request(*vis.scene, entity, light) : -1;
+					shaderentity.shadowAtlasMulAdd.x = light.voxel_shadow_unblocked;
+					shaderentity.shadowAtlasMulAdd.y = slot < 0 ? -1.0f : float(device->GetDescriptorIndex(&voxelshadowmaps::atlas, SubresourceType::SRV));
+					shaderentity.shadowAtlasMulAdd.z = float(std::max(0, slot));
+				}
+				else
+				{
+					shaderentity.shadowAtlasMulAdd.y = -1.0f;
+				}
+			}
 			if (light.IsCastingShadow())
 			{
 				shaderentity.SetFlags(ENTITY_FLAG_LIGHT_CASTING_SHADOW);
@@ -5458,6 +5589,8 @@ void UpdateRenderData(
 	wi::profiler::EndRange(prof_updatebuffer_gpu);
 
 	BindCommonResources(cmd);
+
+	voxelshadowmaps::Draw(cmd);
 
 	{
 		auto range = wi::profiler::BeginRangeGPU("Wind", cmd);

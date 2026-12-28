@@ -430,6 +430,9 @@ struct alignas(16) ShaderWeather
 	float4 focus_place[2]; // see WeatherComponent::focusPlace
 	float4 focus_glow[2];
 
+	int4 voxel_shadow_box; // see WeatherComponent::voxelShadowBox
+	int4 voxel_shadow_origin;
+
 	ShaderFog fog;
 	ShaderWind wind;
 	ShaderOcean ocean;

@@ -1512,6 +1512,7 @@ namespace wi::scene
 			LIGHTMAPONLY_STATIC = 1 << 3,
 			VOLUMETRICCLOUDS = 1 << 4,
 			SOFT_FALLOFF = 1 << 5, // point light: flattened near the source, reaching farther
+			VOXEL_SHADOW = 1 << 6, // point light: occluded by the half-metre voxel grid around the camera
 		};
 		uint32_t _flags = EMPTY;
 
@@ -1548,6 +1549,7 @@ namespace wi::scene
 		XMFLOAT4 rotation = XMFLOAT4(0, 0, 0, 1);
 		XMFLOAT3 scale = XMFLOAT3(1, 1, 1);
 		int maskTexDescriptor = -1;
+		float voxel_shadow_unblocked = 0; // VOXEL_SHADOW: so near the light (meters) blocks do not hold it back (a fire in its furnace)
 		float soft_distance = 2; // SOFT_FALLOFF: the light is even up to about this distance (attenuation_pointlight_soft)
 
 		mutable OcclusionResult occlusion;
@@ -1562,6 +1564,8 @@ namespace wi::scene
 
 		constexpr void SetSoftFalloff(bool value) { set_flag(_flags, SOFT_FALLOFF, value); }
 		constexpr bool IsSoftFalloff() const { return _flags & SOFT_FALLOFF; }
+		constexpr void SetVoxelShadow(bool value) { set_flag(_flags, VOXEL_SHADOW, value); }
+		constexpr bool IsVoxelShadow() const { return _flags & VOXEL_SHADOW; }
 
 		constexpr bool IsCastingShadow() const { return _flags & CAST_SHADOW; }
 		constexpr bool IsVolumetricsEnabled() const { return _flags & VOLUMETRICS; }
@@ -2168,6 +2172,12 @@ namespace wi::scene
 		//	and the color of the glow (0: none) with half the height of the cylinder
 		XMFLOAT4 focusPlace[2] = {};
 		XMFLOAT4 focusGlow[2] = {};
+		// VoxelSandbox: 256^3 half-metre voxel occlusion grid around the camera for point lights (SetVoxelShadow).
+		//	voxelShadowBox.xyz: lowest local block coordinate of the box, w: bindless ByteAddressBuffer SRV (< 0: off).
+		//	voxelShadowOrigin.xyz: world origin mod 256 for toroidal chunk addressing, w: counts the changes of the blocks
+		//	(< 0: without the maps of the lights, every pixel follows its ray, for comparing).
+		XMINT4 voxelShadowBox = XMINT4(0, 0, 0, -1);
+		XMINT4 voxelShadowOrigin = XMINT4(0, 0, 0, 0);
 
 		void Serialize(wi::Archive& archive, wi::ecs::EntitySerializer& seri);
 	};

@@ -930,6 +930,7 @@ enum SHADER_ENTITY_FLAGS
 	ENTITY_FLAG_DECAL_BASECOLOR_ONLY_ALPHA = 1 << 3,
 	ENTITY_FLAG_CAPSULE_SHADOW_COLLIDER = 1 << 4,
 	ENTITY_FLAG_LIGHT_SOFT_FALLOFF = 1 << 5, // point light: flattened near the source, reaching farther (see attenuation_pointlight_soft)
+	ENTITY_FLAG_LIGHT_VOXEL_SHADOW = 1 << 6, // point light: occluded by the half-metre voxel grid (see shadow_voxel_point)
 };
 
 struct alignas(16) ShaderEntity
@@ -1050,6 +1051,10 @@ struct alignas(16) ShaderEntity
 	inline bool IsSoftFalloff()
 	{
 		return GetFlags() & ENTITY_FLAG_LIGHT_SOFT_FALLOFF;
+	}
+	inline bool IsVoxelShadow()
+	{
+		return GetFlags() & ENTITY_FLAG_LIGHT_VOXEL_SHADOW;
 	}
 	inline half GetGravity()
 	{
@@ -1813,6 +1818,19 @@ CBUFFER(PaintRadiusCB, CBSLOT_RENDERER_MISC)
 	float xPaintRadRadius;
 	float xPaintRadBrushRotation;
 	uint xPaintRadBrushShape;
+};
+
+// VoxelSandbox: the maps of the point lights that the blocks hold back (shaders/voxelShadowHF.hlsli)
+static const uint VOXEL_SHADOW_MAP_SIZE = 256; // texels of a light along an edge
+static const uint VOXEL_SHADOW_MAP_TILES = 8; // lights along an edge of the atlas
+static const float VOXEL_SHADOW_MAP_REACH = 256; // blocks: the farthest distance in a map
+struct VoxelShadowMapPush
+{
+	float3 position;
+	float range;
+	uint2 tile; // texels
+	float unblocked; // LightComponent::voxel_shadow_unblocked
+	float padding;
 };
 
 struct SkinningPushConstants

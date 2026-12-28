@@ -161,6 +161,77 @@ inline half attenuation_pointlight_soft(in half dist2, in half range2_rcp, in ha
 	half window = saturate(1 - dist2 * range2_rcp);
 	return window * window / (dist2 + soft_distance * soft_distance);
 }
+
+#include "voxelShadowHF.hlsli"
+
+// VoxelSandbox: whether the blocks hold back the light of a point light (LightComponent::SetVoxelShadow).
+//	The map of the light answers most pixels with one look: the four rays of the map around the pixel all reach the plane
+//	of its surface (lit), or all end before it (dark). Where they disagree, at the edge of a shadow, the ray is followed
+//	through the blocks near the light, so the edges are as exact as without the map; farther away the map blends them.
+inline half shadow_voxel_point(in ShaderEntity light, in Surface surface)
+{
+	if (GetWeather().voxel_shadow_box.w < 0)
+		return 1.0h;
+
+	const float3 N_geom = any(surface.facenormal) ? (float3)surface.facenormal : (float3)surface.N;
+	const float3 V0 = light.position * 2.0;
+	const float3 V1 = (surface.P + N_geom * 0.06) * 2.0;
+	const float unblocked = light.shadowAtlasMulAdd.x * 2.0;
+
+	const int map = (int)light.shadowAtlasMulAdd.y;
+	[branch]
+	if (map >= 0)
+	{
+		const float3 D = V1 - V0;
+		const float len = length(D);
+		if (len <= 0.5)
+			return 1.0h;
+		const float2 at = voxel_shadow_encode(D / len);
+		const float2 base = floor(at - 0.5);
+		const uint slot = (uint)light.shadowAtlasMulAdd.z;
+		const float2 tile = float2(slot % VOXEL_SHADOW_MAP_TILES, slot / VOXEL_SHADOW_MAP_TILES) * VOXEL_SHADOW_MAP_SIZE;
+		const float2 uv = (tile + base + 1.0) / float(VOXEL_SHADOW_MAP_SIZE * VOXEL_SHADOW_MAP_TILES);
+		Texture2D<float2> atlas = bindless_textures_float2[descriptor_index(map)];
+
+		// How far each of the four rays has to come: to the plane of the surface, or as far as the pixel
+		const float height = dot(D, N_geom);
+		float4 need = len;
+		if (height < -0.01)
+		{
+			const float4 slope = float4(
+				dot(voxel_shadow_decode(base + float2(0.5, 1.5)), N_geom),
+				dot(voxel_shadow_decode(base + float2(1.5, 1.5)), N_geom),
+				dot(voxel_shadow_decode(base + float2(1.5, 0.5)), N_geom),
+				dot(voxel_shadow_decode(base + float2(0.5, 0.5)), N_geom));
+			need = select(slope < -1e-4, height / min(slope, -1e-4), 1e6);
+		}
+		const float4 clear = atlas.GatherRed(sampler_linear_clamp, uv) * VOXEL_SHADOW_MAP_REACH;
+		const bool4 lit = clear >= min(need, VOXEL_SHADOW_MAP_REACH) - 0.03;
+		if (all(lit))
+			return 1.0h;
+
+		// (a surface inside its block, as that of a slab: the block does not count, up to its diagonal it may be the end of a ray)
+		const float4 dark = atlas.GatherGreen(sampler_linear_clamp, uv) * VOXEL_SHADOW_MAP_REACH;
+		const bool inside = voxel_shadow_solid(int3(floor(V1)));
+		const float4 before = min(need, len) - (inside ? 1.8 : 0.1);
+		const bool4 unlit = dark < before;
+		if (all(unlit))
+			return 0.0h;
+
+		// Far from the light the map draws the edge too, a ray that only grazes a block counts half. (To follow the rays of
+		//	all the edges in a wide hall took 4 ms.)
+		if (len > VOXEL_SHADOW_MAP_EDGES && !inside)
+		{
+			const float2 f = at - 0.5 - base;
+			const float4 weight = float4((1 - f.x) * f.y, f.x * f.y, f.x * (1 - f.y), (1 - f.x) * (1 - f.y));
+			return (half)dot(select(lit, 1.0, select(unlit, 0.0, 0.5)), weight);
+		}
+	}
+
+	float clear_until, dark_from;
+	const half occ = (half)saturate(1.0 - voxel_shadow_trace(V0, V1, unblocked, true, clear_until, dark_from) * (1.0 / VOXEL_SHADOW_DEPTH));
+	return occ * occ * (3.0h - 2.0h * occ);
+}
 inline void light_point(in ShaderEntity light, in Surface surface, inout Lighting lighting, in half shadow_mask = 1)
 {
 	if (shadow_mask <= 0.001)
@@ -201,6 +272,15 @@ inline void light_point(in ShaderEntity light, in Surface surface, inout Lightin
 		return; // facing away from light
 		
 	half3 light_color = light.GetColor().rgb * shadow_mask;
+
+	[branch]
+	if (light.IsVoxelShadow())
+	{
+		const half voxel_shadow = shadow_voxel_point(light, surface);
+		if (voxel_shadow <= 0.001h)
+			return;
+		light_color *= voxel_shadow;
+	}
 
 	[branch]
 	if (light.IsCastingShadow() && surface.IsReceiveShadow())
