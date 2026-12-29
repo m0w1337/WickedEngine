@@ -790,7 +790,10 @@ struct alignas(32) ShaderMeshInstance
 	ShaderTransform transformPrev; // Note: this could contain quantization remapping from UNORM -> FLOAT depending on vertex position format
 	ShaderTransform transformRaw; // Note: this is the world matrix without any quantization remapping
 
-	float3 padding;
+	// VoxelSandbox: the light of the blocks at the place of an object without a light of its own per vertex (tools, items, animals)
+	int vb_tint;		// the color of the light of the sky per vertex, -1: white
+	uint local_light;	// LOCAL_LIGHT_VALID | glow (8 bits) | sky (8 bits), 0: none
+	uint local_tint;	// the color of that light of the sky, 8 bits per channel
 	uint meshletCount;	// for whole instance including all subsets and LODs
 
 	inline void init()
@@ -819,7 +822,9 @@ struct alignas(32) ShaderMeshInstance
 		transform.init();
 		transformPrev.init();
 		transformRaw.init();
-		padding = float3(0, 0, 0);
+		vb_tint = -1;
+		local_light = 0;
+		local_tint = 0xFFFFFFu;
 		meshletCount = 0;
 	}
 
@@ -859,6 +864,8 @@ struct alignas(32) ShaderMeshInstance
 static_assert(sizeof(ShaderMeshInstance) == 256);
 inline static const ShaderMeshInstance shader_mesh_instance_null = ShaderMeshInstance::get_null();
 #endif // __cplusplus
+
+static const uint LOCAL_LIGHT_VALID = 0x10000u; // ShaderMeshInstance::local_light
 
 struct ShaderMeshInstancePointer
 {

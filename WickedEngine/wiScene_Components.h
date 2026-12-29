@@ -1361,6 +1361,13 @@ namespace wi::scene
 		mutable uint32_t lightmapIterationCount = 0;
 		int vb_ao_srv = -1;
 		wi::graphics::GPUBuffer vb_ao;
+		// The color of the light of the sky per vertex, beside vb_ao (VoxelSandbox: behind stained glass and ice)
+		int vb_tint_srv = -1;
+		wi::graphics::GPUBuffer vb_tint;
+		// The light of the blocks around an object that has none per vertex, see ShaderMeshInstance::local_light (0: none)
+		uint32_t local_light = 0;
+		uint32_t local_tint = 0xFFFFFFu;
+		float local_sky = -1, local_glow = 0; // what local_light goes to smoothly, sky < 0: not looked up yet
 		wi::graphics::GPUBuffer wetmap;
 
 		XMFLOAT3 center = XMFLOAT3(0, 0, 0);

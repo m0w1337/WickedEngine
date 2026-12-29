@@ -4946,6 +4946,9 @@ namespace wi::scene
 				inst.center = object.center;
 				inst.radius = object.radius;
 				inst.vb_ao = object.vb_ao_srv;
+				inst.vb_tint = object.vb_tint_srv;
+				inst.local_light = object.local_light;
+				inst.local_tint = object.local_tint;
 				inst.vb_wetmap = device->GetDescriptorIndex(&object.wetmap, SubresourceType::SRV);
 				inst.alphaTest_size = wi::math::pack_half2(XMFLOAT2(1 - object.alphaRef, size));
 				inst.SetUserStencilRef(object.userStencilRef);

@@ -75,6 +75,7 @@ struct Surface
 	half3 f0;				// fresnel value (rgb) (reflectance at incidence angle, also known as specular color)
 	half roughness;			// roughness: [0:smooth -> 1:rough] (perceptual)
 	half occlusion;			// occlusion [0 -> 1]
+	half sky_light;			// VoxelSandbox: how much of the sky the blocks let through to here [0 -> 1]
 	half opacity;			// opacity for blending operation [0 -> 1]
 	half3 emissiveColor;	// light emission [0 -> 1]
 	float4 refraction;		// refraction color (rgb), refraction amount (a)
@@ -135,6 +136,7 @@ struct Surface
 		f0 = 0;
 		roughness = 1;
 		occlusion = 1;
+		sky_light = 1;
 		opacity = 1;
 		emissiveColor = 0;
 		refraction = 0;

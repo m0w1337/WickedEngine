@@ -293,6 +293,7 @@ struct VertexSurface
 	half wet;
 	half block_light;
 	half ore_edge;
+	half3 sky_tint; // the color that the light of the sky has here, behind stained glass and ice
 	uint fringe; // see SurfaceFringe
 
 	inline void create(in ShaderMaterial material, in VertexInput input)
@@ -350,6 +351,21 @@ struct VertexSurface
 		{
 			ao = 1;
 		}
+		sky_tint = 1;
+		[branch]
+		if (inst.local_light & LOCAL_LIGHT_VALID)
+		{
+			// An object in the light of the blocks around it:
+			ao = half((inst.local_light & 0xFFu) / 255.0);
+			block_light = max(block_light, half(((inst.local_light >> 8u) & 0xFFu) / 255.0));
+			sky_tint = half3(uint3(inst.local_tint, inst.local_tint >> 8u, inst.local_tint >> 16u) & 0xFFu) / 255.0h;
+		}
+#ifdef OBJECTSHADER_USE_COMMON
+		else if (inst.vb_tint >= 0)
+		{
+			sky_tint = bindless_buffers_half4[NonUniformResourceIndex(descriptor_index(inst.vb_tint))][input.GetVertexID()].rgb;
+		}
+#endif // OBJECTSHADER_USE_COMMON
 
 		float3x3 adjoint = inst.transformRaw.GetMatrixAdjoint();
 		normal = input.GetNormal();
@@ -445,6 +461,7 @@ struct PixelInput
 #ifdef OBJECTSHADER_USE_COMMON
 	float2 atl : ATLAS;
 	half4 ao_wet : COMMON; // z: the block light (SetBlockLight()), w: ore deposit boundary code
+	half3 sky_tint : SKYTINT;
 #endif // OBJECTSHADER_USE_COMMON
 
 #ifdef OBJECTSHADER_USE_UVSETS
@@ -576,6 +593,7 @@ PixelInput vertex_to_pixel_export(VertexInput input)
 
 #ifdef OBJECTSHADER_USE_COMMON
 	Out.atl = surface.atlas;
+	Out.sky_tint = surface.sky_tint;
 	Out.ao_wet = half4(surface.ao, surface.wet, surface.block_light, surface.ore_edge);
 #if !defined(OBJECTSHADER_COMPILE_PS) || defined(SURFACE_FRINGE)
 	Out.fringe = surface.fringe;
@@ -2161,6 +2179,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 
 #ifdef OBJECTSHADER_USE_COMMON
 	surface.occlusion = input.ao_wet.x;
+	surface.sky_light = input.ao_wet.x;
 #endif // OBJECTSHADER_USE_COMMON
 
 #ifdef OBJECTSHADER_USE_TANGENT
@@ -3603,6 +3622,19 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	// Use the sky hemisphere for thin cards, independent of which face the
 	// camera sees. This replaces the existing lookup; it adds no probe sample.
 	half3 ambient = GetAmbient(surface.IsThinSurface() ? float3(0, 1, 0) : surface.N);
+#ifdef OBJECTSHADER_USE_COMMON
+	// Where little of the sky is seen its light has come over walls and ceilings: from no direction any more, and in the
+	//	color of the glass or the ice it came through.
+	[branch]
+	if (surface.sky_light < 0.75h)
+	{
+		const half3 all_around = (GetAmbient(float3(0, 1, 0)) + GetAmbient(float3(0, -1, 0)) + GetAmbient(float3(1, 0, 0)) +
+			GetAmbient(float3(-1, 0, 0)) + GetAmbient(float3(0, 0, 1)) + GetAmbient(float3(0, 0, -1))) / 6.0h;
+		// (a little of it stays, so that the edges of the blocks can be told)
+		ambient = lerp(ambient, all_around, 0.85h * (1 - smoothstep(0.15h, 0.75h, surface.sky_light)));
+	}
+	ambient *= input.sky_tint;
+#endif // OBJECTSHADER_USE_COMMON
 	ambient = lerp(ambient, ambient * surface.sss.rgb, saturate(surface.sss.a));
 
 	Lighting lighting;
@@ -4021,7 +4053,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	//	gets the falloff of a light here, each level 75 % of the one above, and 0 at level 0. Added to the direct light, so the
 	//	ambient occlusion (the sky visibility of the voxel world) doesn't take it away in caves:
 	[branch]
-	if (material.IsBlockLight() && input.ao_wet.z > 0)
+	if (input.ao_wet.z > 0)
 	{
 		static const half levels = 15;
 		static const half falloff = 0.75; // per level
@@ -4041,6 +4073,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 #endif // OBJECTSHADER_USE_COMMON
 	TiledLighting(surface, lighting, flat_tile_index, camera);
 #ifdef OBJECTSHADER_USE_COMMON
+	lighting.indirect.specular *= input.sky_tint; // (the sky that the environment probe mirrors)
 #ifdef OBJECTSHADER_ORE_OVERLAY
 	if (ore_direct_shadow < 0.999h)
 	{

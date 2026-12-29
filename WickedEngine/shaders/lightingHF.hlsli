@@ -50,6 +50,27 @@ inline void ApplyLighting(in Surface surface, in Lighting lighting, inout half4 
 	color.rgb = saturateMediump(color.rgb);
 }
 
+#include "voxelShadowHF.hlsli"
+
+// VoxelSandbox: whether the sun really comes to a place inside. The shadow maps leave bright lines along the edges of dark
+//	rooms, where the slope of a wall, the bias and the size of a texel meet. A short way towards the sun through the grid of
+//	the blocks (4 blocks) tells them from a patch of sun, which comes through a window or a door where nothing is in its way.
+//	Only where little of the sky is seen: outside the grid would make blocks of the shadows of slabs and stairs.
+inline half sun_inside(in Surface surface, in half3 L)
+{
+	const half outside = smoothstep(0.35h, 0.65h, surface.sky_light);
+	[branch]
+	if (outside >= 1 || GetWeather().voxel_shadow_box.w < 0)
+		return 1;
+	const float3 N_geom = any(surface.facenormal) ? (float3)surface.facenormal : (float3)surface.N;
+	const float3 from = (surface.P + N_geom * 0.06) * 2.0;
+	// Held tools and items get no shadow from the maps: for them the way goes out of large halls too
+	const float reach = surface.IsReceiveShadow() ? 4.0 : 24.0;
+	float clear_until, dark_from;
+	const float blocked = voxel_shadow_trace(from, from + (float3)L * reach, 0, false, clear_until, dark_from);
+	return max(outside, (half)saturate(1.0 - blocked / VOXEL_SHADOW_DEPTH));
+}
+
 //#define CASCADE_DITHERING
 inline void light_directional(in ShaderEntity light, in Surface surface, inout Lighting lighting, in half shadow_mask = 1)
 {
@@ -126,6 +147,7 @@ inline void light_directional(in ShaderEntity light, in Surface surface, inout L
 		if (!any(light_color))
 			return; // light color lost after shadow
 	}
+	light_color *= sun_inside(surface, L);
 
 	[branch]
 	if (GetFrame().options & OPTION_BIT_REALISTIC_SKY)
@@ -162,7 +184,6 @@ inline half attenuation_pointlight_soft(in half dist2, in half range2_rcp, in ha
 	return window * window / (dist2 + soft_distance * soft_distance);
 }
 
-#include "voxelShadowHF.hlsli"
 
 // VoxelSandbox: whether the blocks hold back the light of a point light (LightComponent::SetVoxelShadow).
 //	The map of the light answers most pixels with one look: the four rays of the map around the pixel all reach the plane
