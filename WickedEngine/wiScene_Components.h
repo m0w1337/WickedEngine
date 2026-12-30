@@ -177,7 +177,7 @@ namespace wi::scene
 			//	so a material sets PBR or PBR_PARALLAXOCCLUSIONMAPPING and the flag, not these:
 			SHADERTYPE_PBR_ORE,
 			SHADERTYPE_PBR_ORE_PARALLAXOCCLUSIONMAPPING,
-			// The same for the ragged borders between surfaces, chosen by the mark in the user data (IsSurfaceFringe()):
+			// The same for the ragged borders between surfaces, chosen by IsSurfaceFringe() (the ore variants have them too):
 			SHADERTYPE_PBR_FRINGE,
 			SHADERTYPE_PBR_FRINGE_PARALLAXOCCLUSIONMAPPING,
 			SHADERTYPE_COUNT
@@ -197,8 +197,8 @@ namespace wi::scene
 			{"SHEEN", "CLEARCOAT"}, // SHADERTYPE_PBR_CLOTH_CLEARCOAT,
 			{"TERRAINBLENDED"}, //SHADERTYPE_PBR_TERRAINBLENDED
 			{"INTERIORMAPPING"}, //SHADERTYPE_INTERIORMAPPING
-			{"ORE_OVERLAY"}, //SHADERTYPE_PBR_ORE
-			{"PARALLAXOCCLUSIONMAPPING", "ORE_OVERLAY"}, //SHADERTYPE_PBR_ORE_PARALLAXOCCLUSIONMAPPING
+			{"ORE_OVERLAY", "SURFACE_FRINGE"}, //SHADERTYPE_PBR_ORE
+			{"PARALLAXOCCLUSIONMAPPING", "ORE_OVERLAY", "SURFACE_FRINGE"}, //SHADERTYPE_PBR_ORE_PARALLAXOCCLUSIONMAPPING
 			{"SURFACE_FRINGE"}, //SHADERTYPE_PBR_FRINGE
 			{"PARALLAXOCCLUSIONMAPPING", "SURFACE_FRINGE"}, //SHADERTYPE_PBR_FRINGE_PARALLAXOCCLUSIONMAPPING
 		};
@@ -292,6 +292,8 @@ namespace wi::scene
 
 		int customShaderID = -1;
 		uint4 userdata = uint4(0, 0, 0, 0); // can be accessed by custom shader
+		int fringe_table = -1; // see SetSurfaceFringe(), not serialized
+		float fringe_end = 0;
 
 		wi::ecs::Entity cameraSource = wi::ecs::INVALID_ENTITY; // take texture from camera render
 
@@ -344,8 +346,10 @@ namespace wi::scene
 		constexpr bool IsVertexFlow() const { return _flags & VERTEX_FLOW; }
 		constexpr void SetOreOverlay(bool value = true) { SetDirty(); set_flag(_flags, ORE_OVERLAY, value); }
 		constexpr bool IsOreOverlay() const { return _flags & ORE_OVERLAY; }
-		// Faces of this material can show another one at their borders, see SURFACE_FRINGE_MARK
-		constexpr bool IsSurfaceFringe() const { return userdata.y == SURFACE_FRINGE_MARK && !IsOreOverlay(); }
+		// Faces of this material can show another one at their borders (the marks of the vertices say which). table: descriptor
+		//	of the buffer with the material of every surface, -1: none; end: where the borders are straight again, in meters
+		constexpr void SetSurfaceFringe(int table, float end) { SetDirty(); fringe_table = table; fringe_end = end; }
+		constexpr bool IsSurfaceFringe() const { return fringe_table >= 0; }
 		// The shader type the material is drawn with: an ore overlay on PBR gets the ore variant of that shader, every other
 		//	material its own shaderType. Only these variants carry the ore code, so the common object shaders stay small:
 		constexpr SHADERTYPE GetRenderShaderType() const

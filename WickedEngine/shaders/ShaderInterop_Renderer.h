@@ -430,7 +430,9 @@ struct alignas(32) ShaderMaterial
 	ShaderTextureSlot textures[TEXTURESLOT_COUNT];
 
 	float edge_bevel; // width of the rounding at the edges in meters, see MaterialComponent::SetEdgeBevel()
-	float3 padding;
+	int fringe_table; // see MaterialComponent::SetSurfaceFringe(), -1: none
+	float fringe_end;
+	float padding;
 
 	constexpr void init()
 	{
@@ -458,7 +460,9 @@ struct alignas(32) ShaderMaterial
 
 		userdata = uint4(0, 0, 0, 0);
 		edge_bevel = 0;
-		padding = float3(0, 0, 0);
+		fringe_table = -1;
+		fringe_end = 0;
+		padding = 0;
 
 		for (int i = 0; i < TEXTURESLOT_COUNT; ++i)
 		{
@@ -542,11 +546,6 @@ inline static const ShaderMaterial shader_material_null = ShaderMaterial::get_nu
 #endif // __cplusplus
 
 static const uint SHADERTYPE_BIN_COUNT = 16;
-
-// VoxelSandbox: marks the user data of a material whose faces can show another one at their borders (ChunkRenderer::
-//	UpdateSurfaceFringe() in the game): .x the buffer with the material of every surface, .y this, .z where it ends (meters).
-//	It is drawn with the shaders SHADERTYPE_PBR_FRINGE...
-static const uint SURFACE_FRINGE_MARK = 0x46524E47u;
 
 struct PrimitiveVisibilityTile
 {

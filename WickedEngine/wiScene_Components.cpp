@@ -332,6 +332,8 @@ namespace wi::scene
 		material.aniso_anisosin_anisocos_terrainblend = pack_half4(_anisotropy_strength, _anisotropy_rotation_sin, _anisotropy_rotation_cos, _blend_with_terrain_height_rcp);
 		material.shaderType_meshblend = ((uint)GetRenderShaderType() & 0xFFFF) | (XMConvertFloatToHalf(mesh_blend) << 16u);
 		material.userdata = userdata;
+		material.fringe_table = fringe_table;
+		material.fringe_end = fringe_end;
 
 		if (shaderType == SHADERTYPE_INTERIORMAPPING)
 		{

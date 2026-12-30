@@ -305,7 +305,7 @@ struct VertexSurface
 		fringe = 0;
 #ifdef OBJECTSHADER_USE_COMMON
 		[branch]
-		if (material.userdata.y == SURFACE_FRINGE_MARK && !material.IsOreOverlay() && inst.vb_ao >= 0)
+		if (material.fringe_table >= 0 && inst.vb_ao >= 0)
 		{
 			// (a buffer without the marks gives 0 for z)
 			const float2 marks = bindless_buffers_float4[NonUniformResourceIndex(descriptor_index(inst.vb_ao))][input.GetVertexID()].zw;
@@ -1056,8 +1056,9 @@ struct SurfaceFringe
 	static const uint VALID = 1u << 12u;
 
 	// Whether the other surface covers this pixel. The border runs in steps along a grid of small voxels, all pixels of one
-	//	get the same answer. axis: of the face, 0 to 2
-	static bool IsCovered(uint code, float3 pattern_P, uint axis, float dist, float end)
+	//	get the same answer. axis: of the face, 0 to 2; ore: over an ore it reaches only half as far, a single block of it
+	//	between others must stay in sight
+	static bool IsCovered(uint code, float3 pattern_P, uint axis, float dist, float end, bool ore)
 	{
 		static const float CELLS = 8.0; // voxels per block and side, 6.25 cm
 		// The place in the block, from 0 to 1 along the two axes after the one of the face. At the sides of the block (it
@@ -1077,8 +1078,7 @@ struct SurfaceFringe
 		if (code & 64u) d = min(d, length(float2(low.x, high.y)));
 		if (code & 128u) d = min(d, length(high));
 		// How far it can reach, in blocks of half a meter. Towards the end the border gets straight:
-		static const float REACH = 0.46;
-		const float reach = REACH * saturate((end - dist) / (0.35 * end));
+		const float reach = (ore ? 0.23 : 0.46) * saturate((end - dist) / (0.35 * end));
 		[branch]
 		if (d >= reach)
 			return false;
@@ -2103,14 +2103,14 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 
 #if defined(SURFACE_FRINGE) && defined(OBJECTSHADER_USE_COMMON) && defined(OBJECTSHADER_USE_UVSETS) && defined(OBJECTSHADER_USE_NORMAL) && defined(OBJECTSHADER_USE_COLOR)
 	// VoxelSandbox: at a ragged border the pixel takes the material of the block next to it (SurfaceFringe). Only in the
-	//	variants SHADERTYPE_PBR_FRINGE..., it would cost all other surfaces a little too:
+	//	variants SHADERTYPE_PBR_FRINGE... and those of the ores (they leave the ore out there), it would cost all other surfaces a little too:
 	[branch]
 	if (input.fringe & SurfaceFringe::VALID)
 	{
 		const float3 axes = abs(input.nor);
 		const uint flat_axis = axes.x > axes.y && axes.x > axes.z ? 0u : axes.y > axes.z ? 1u : 2u;
 		const int face_axis = GetFaceAxis(edge_encoded); // (at a chamfer the normal is no longer that of the face)
-		const bool covered = SurfaceFringe::IsCovered(input.fringe, pattern_P, face_axis > 0 ? uint(face_axis - 1) : flat_axis, dist, asfloat(material.userdata.z));
+		const bool covered = SurfaceFringe::IsCovered(input.fringe, pattern_P, face_axis > 0 ? uint(face_axis - 1) : flat_axis, dist, material.fringe_end, material.IsOreOverlay());
 		// The tint of the vertices belongs to one of the two when the other has none:
 		const half4 own_color = material.GetBaseColor();
 		const half3 tint = (input.fringe & (covered ? SurfaceFringe::TINT_OWN : SurfaceFringe::TINT_OTHER)) ? 1 : input.color.rgb / max(own_color.rgb, 0.001h);
@@ -2119,7 +2119,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 		[branch]
 		if (covered)
 		{
-			const uint index = bindless_buffers_uint[descriptor_index(material.userdata.x)][input.fringe >> 16u];
+			const uint index = bindless_buffers_uint[descriptor_index(material.fringe_table)][input.fringe >> 16u];
 			ShaderMaterial other = load_material(index);
 			uvsets.xy = (uvsets.xy - material.texMulAdd.zw) / material.texMulAdd.xy * other.texMulAdd.xy + other.texMulAdd.zw;
 			// (its textures get sharp only where someone asks for them, it may be drawn nowhere else)
